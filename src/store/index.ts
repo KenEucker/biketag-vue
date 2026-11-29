@@ -652,6 +652,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         const response = await client.plainRequest({
           method: 'POST',
           url: getApiUrl('queue-fix'),
+          data: { fix: true },
           headers: {
             authorization: `Bearer ${this.auth0Token}`,
           },
