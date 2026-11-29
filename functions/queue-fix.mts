@@ -281,6 +281,7 @@ export default async (req: Request) => {
       typeof payloadOpts.repairMainFoundIndexRound === 'number'
         ? payloadOpts.repairMainFoundIndexRound
         : undefined
+    const fixKey = typeof payloadOpts.fixKey === 'string' ? payloadOpts.fixKey : undefined
     const deleteWrongRound = coerceBooleanQueryParam(payloadOpts.deleteWrongRound) === true
     const clearQueue = coerceBooleanQueryParam(payloadOpts.clearQueue) === true
     const shouldFix =
@@ -299,6 +300,7 @@ export default async (req: Request) => {
       clearQueue,
       moveToMainKey,
       repairMainFoundIndexRound,
+      fixKey,
       game: game.name,
       gameSlug,
       awsRegion: game.awsRegion,
@@ -318,6 +320,29 @@ export default async (req: Request) => {
     let deletedKeys: string[] = []
     let movedToMain: { key: string; mainUrl?: string } | undefined
     let repairedMainIndex: { round: number; mainUrl?: string } | undefined
+
+    if (fixKey) {
+      if (!shouldFix || !fixKey.startsWith('queue/')) {
+        return new Response(JSON.stringify({ error: 'invalid queue image fix request' }), {
+          headers,
+          status: HttpStatusCode.BadRequest,
+        })
+      }
+
+      const targetScan = await inspectQueueFolder(gameSlug, game.awsRegion, currentTag)
+      const targetIssue = targetScan.issues.find(
+        (issue) => issue.key === fixKey && isFixableQueueIssue(issue),
+      )
+      if (!targetIssue) {
+        return new Response(
+          JSON.stringify({ error: 'queue image is no longer fixable; scan the queue again' }),
+          {
+            headers,
+            status: HttpStatusCode.BadRequest,
+          },
+        )
+      }
+    }
 
     if (repairMainFoundIndexRound !== undefined) {
       const repairResult = await repairMainFoundIndexFromStorage(
@@ -501,6 +526,7 @@ export default async (req: Request) => {
           region: game.awsRegion,
           reindex: true,
           resize: shouldFix,
+          ...(fixKey ? { resizeKeys: [fixKey] } : {}),
         },
         imageSource,
       )
@@ -612,6 +638,7 @@ export default async (req: Request) => {
       movedToMain,
       queueReindexed: shouldReindex,
       queueResized: shouldFix,
+      fixedKey: fixKey,
       currentRound: currentTag?.tagnumber,
       expectedQueueRound: (currentTag?.tagnumber ?? 0) + 1,
       storageBucket: storage.bucket,
