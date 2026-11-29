@@ -1871,6 +1871,11 @@ export const loadQueueStorageImages = async (
   const keys = await listQueueObjectKeys(client, bucket, 'queue/')
   const images: QueueStorageImage[] = []
   const unparsedKeys: string[] = []
+  const webpPrimaryBases = new Set(
+    keys
+      .filter((key) => /\.webp$/i.test(key) && !isQueueSizedVariantKey(key))
+      .map((key) => key.replace(/\.webp$/i, ''))
+  )
 
   for (const key of keys) {
     const parsed = parseQueueImageKey(key)
@@ -1887,6 +1892,11 @@ export const loadQueueStorageImages = async (
     }
 
     const { type, playerHash, extension, tagnumber: tagnumberFromKey } = parsed
+    const baseKey = key
+      .replace(/\.(webp|jpe?g|png|gif|bmp)$/i, '')
+      .replace(/_(medium|small)$/i, '')
+    // A repaired WebP and its retained JPG are one logical queue upload.
+    if (!/^webp$/i.test(extension) && webpPrimaryBases.has(baseKey)) continue
 
     let playerId: string | undefined
     let mysteryPlayer: string | undefined
@@ -1912,8 +1922,6 @@ export const loadQueueStorageImages = async (
     } catch {
       // keep key-derived values
     }
-
-    const baseKey = key.replace(/\.(webp|jpe?g|png|gif|bmp)$/i, '').replace(/_(medium|small)$/i, '')
 
     images.push({
       key,
