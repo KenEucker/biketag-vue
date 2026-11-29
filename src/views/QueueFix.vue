@@ -172,7 +172,7 @@
               v-else-if="isFixableIssue(issue)"
               type="button"
               class="issue-action issue-action--fix"
-              @click="fixQueue"
+              @click="fixQueue(issue)"
             >
               Fix image
             </button>
@@ -316,14 +316,19 @@ async function scanQueue() {
     : 'Scan complete: no queue issues detected.'
 }
 
-async function fixQueue() {
-  const result = await runQueueAction(() => store.fixQueueIssues())
+async function fixQueue(issue) {
+  const result = await runQueueAction(() => store.fixQueueIssues(issue?.key))
   if (!result) return
 
+  const repairedImage = issue?.key?.split('/').pop()
   notifyAction(
     result.issueCount
-      ? `Fix attempted, but ${result.issueCount} issue${result.issueCount === 1 ? '' : 's'} remain (${result.fixableIssueCount ?? 0} fixable).`
-      : 'Queue images converted and variants generated successfully.',
+      ? repairedImage
+        ? `Repaired ${repairedImage}; ${result.issueCount} queue issue${result.issueCount === 1 ? '' : 's'} remain.`
+        : `Fix attempted, but ${result.issueCount} issue${result.issueCount === 1 ? '' : 's'} remain (${result.fixableIssueCount ?? 0} fixable).`
+      : repairedImage
+        ? `Repaired ${repairedImage}.`
+        : 'Queue images converted and variants generated successfully.',
     !!result.issueCount,
   )
 }

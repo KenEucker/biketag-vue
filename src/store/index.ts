@@ -643,7 +643,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         return 'error sending setting change request'
       }
     },
-    async fixQueueIssues() {
+    async fixQueueIssues(fixKey?: string) {
       if (!this.isBikeTagAdmin) {
         return 'incorrect permissions'
       }
@@ -652,6 +652,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         const response = await client.plainRequest({
           method: 'POST',
           url: getApiUrl('queue-fix'),
+          data: { fix: true, ...(fixKey ? { fixKey } : {}) },
           headers: {
             authorization: `Bearer ${this.auth0Token}`,
           },
