@@ -240,9 +240,10 @@ const customPlayerName = ref('')
 const foundImageInput = ref<HTMLInputElement | null>(null)
 const mysteryImageInput = ref<HTMLInputElement | null>(null)
 
-const sortedPlayers = computed(() =>
-  [...(store.getPlayers as Player[])].sort((a, b) => a.name.localeCompare(b.name)),
-)
+const sortedPlayers = computed(() => {
+  const players = Array.isArray(store.getPlayers) ? (store.getPlayers as Player[]) : []
+  return [...players].sort((a, b) => a.name.localeCompare(b.name))
+})
 
 onMounted(async () => {
   if (props.allowImageUpload) {
