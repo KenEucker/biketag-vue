@@ -10,9 +10,9 @@
   </loading>
 
   <div class="queue-page">
-    <div v-if="!isBikeTagAmbassador && !pageLoading">
-      <h2>Ambassador Access Required</h2>
-      <p>You must be logged in as a BikeTag Ambassador to launch a game.</p>
+    <div v-if="!hasLaunchAccess && !pageLoading">
+      <h2>Admin or Ambassador Access Required</h2>
+      <p>You must be logged in as a BikeTag Admin or Ambassador to launch a game.</p>
       <bike-tag-button @click="router.push({ name: 'Dashboard' })">
         Go to Dashboard
       </bike-tag-button>
@@ -103,7 +103,7 @@ const isLoading = computed({
 const getGameName = computed(() => store.getGameName)
 const getGameNameProper = computed(() => store.getGameNameProper)
 const getAmbassadorId = computed(() => store.getAmbassadorId)
-const isBikeTagAmbassador = computed(() => store.isBikeTagAmbassador)
+const hasLaunchAccess = computed(() => store.isBikeTagAmbassador || store.isBikeTagAdmin)
 const canLaunchGame = computed(() => store.canLaunchGame)
 
 const launchTag = reactive({

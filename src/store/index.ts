@@ -913,7 +913,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       return 'incorrect permissions'
     },
     async launchGameTag(d: any) {
-      if (!this.profile?.isBikeTagAmbassador) {
+      if (!this.isBikeTagAmbassador && !this.isBikeTagAdmin) {
         return 'incorrect permissions'
       }
 
