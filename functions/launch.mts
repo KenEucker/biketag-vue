@@ -48,7 +48,11 @@ export default async (req: Request) => {
       hint,
     } = payload
 
-    if (!profile?.sub || profile.sub !== ambassadorId || !profile.isBikeTagAmbassador) {
+    if (
+      !profile?.sub ||
+      profile.sub !== ambassadorId ||
+      (!profile.isBikeTagAmbassador && !profile.isBikeTagAdmin)
+    ) {
       log('[launch-game] Unauthorized attempt', { profile: profile?.sub ?? 'none' }, 'warn')
       return new Response("you don't have permission to do that", {
         headers,
