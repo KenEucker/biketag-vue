@@ -2079,9 +2079,10 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     },
     canLaunchGame(state) {
       return (
-        !!state.currentBikeTag &&
-        'tagnumber' in state.currentBikeTag &&
-        !state.currentBikeTag.tagnumber
+        state.currentBikeTag === null ||
+        (!!state.currentBikeTag &&
+          'tagnumber' in state.currentBikeTag &&
+          !state.currentBikeTag.tagnumber)
       )
     },
   },
