@@ -937,6 +937,23 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
 
       try {
+        stage = 'loading game storage settings'
+        const launchGame = this.game?.name ? this.game : await this.setGame(this.gameName)
+        if (!launchGame?.name) {
+          return `Could not load game storage settings for ${this.gameName}.`
+        }
+
+        const gameContext = client.setGameContext(launchGame)
+        const configuredAdapters = client.config().availableApis
+        console.info('[launchGameTag] Resolved game image storage', {
+          game: this.gameName,
+          imageSource: gameContext.imageSource ?? 'unconfigured',
+          configuredAdapters,
+        })
+        if (!gameContext.imageSource) {
+          return `Image storage is not configured for ${this.gameName}. Set the game image provider to AWS or Imgur before launching.`
+        }
+
         stage = 'refreshing upload credentials'
         console.info('[launchGameTag] Refreshing upload credentials', { game: this.gameName })
         await this.fetchCredentials(true)
