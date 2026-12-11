@@ -950,7 +950,6 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
             const detail = describeError(upload.error) || 'upload request failed without a message'
             console.error('[launchGameTag] Mystery image upload failed', {
               game: this.gameName,
-              status: upload.status,
               error: upload.error,
             })
             return `Mystery image upload failed: ${detail}`
