@@ -917,7 +917,17 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         return 'incorrect permissions'
       }
 
+      let stage = 'preparing the launch'
+      const describeError = (value: any): string => {
+        if (typeof value === 'string') return value
+        if (value && typeof value === 'object') {
+          return value.error || value.message || value.detail || JSON.stringify(value)
+        }
+        return value == null ? '' : String(value)
+      }
+
       try {
+        stage = 'refreshing upload credentials'
         await this.fetchCredentials(true)
 
         const uploadPlayerId = d.playerId?.length ? d.playerId : this.profile.sub
@@ -930,21 +940,29 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         }
 
         if (d.mysteryImage && !d.mysteryImageUrl) {
+          stage = 'uploading the mystery image'
           const upload = await client.uploadTagImage({
             ...tag,
             mysteryImage: d.mysteryImage,
             contentType: d.mysteryImage.type ?? 'image/jpeg',
           })
           if (!upload.success) {
-            return upload.error || 'failed to upload mystery image'
+            const detail = describeError(upload.error) || 'upload request failed without a message'
+            console.error('[launchGameTag] Mystery image upload failed', {
+              game: this.gameName,
+              status: upload.status,
+              error: upload.error,
+            })
+            return `Mystery image upload failed: ${detail}`
           }
           tag = { ...tag, ...upload.data }
         }
 
         if (!tag.mysteryImageUrl?.length) {
-          return 'mystery image is required'
+          return 'Mystery image is missing after upload; the launch request was not sent.'
         }
 
+        stage = 'sending the launch request'
         const response = await client.plainRequest({
           method: 'POST',
           url: getApiUrl('launch'),
@@ -970,16 +988,41 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
               ?.filter((r: any) => r.error)
               ?.map((r: any) => r.message || r.error)
               ?.join(', ')
-            return errorMessages || 'failed to launch game'
+            const detail = errorMessages || result.error || result.message || 'no reason provided'
+            console.error('[launchGameTag] Launch function rejected the game', {
+              game: this.gameName,
+              result,
+            })
+            return `The launch function rejected the game: ${detail}`
           }
           this.resetBikeTagCache()
           return true
         }
 
-        return 'BikeTag game could not be launched'
+        const responseDetail = describeError(response.data)
+        const statusMessage = `Launch request failed with HTTP ${response.status}`
+        console.error('[launchGameTag] Unexpected launch response', {
+          game: this.gameName,
+          status: response.status,
+          data: response.data,
+        })
+        return responseDetail ? `${statusMessage}: ${responseDetail}` : statusMessage
       } catch (e: any) {
-        console.error('error launching game', e?.message ?? e)
-        return 'error launching game'
+        const status = e?.response?.status
+        const responseData = e?.response?.data
+        const detail =
+          describeError(responseData) ||
+          e?.message ||
+          'No response details were provided by the browser or server.'
+        const failure = `${stage} failed${status ? ` (HTTP ${status})` : ''}: ${detail}`
+        console.error('[launchGameTag] Launch failed', {
+          game: this.gameName,
+          stage,
+          status,
+          responseData,
+          error: e,
+        })
+        return failure
       }
     },
     async createNewRoundTag(d: any) {
