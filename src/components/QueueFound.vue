@@ -73,7 +73,7 @@
             v-if="BikeTagEnv.LOQ_AKEY && isGpsDefault"
             v-model="location"
             :disabled="locationDisabled"
-            :search-center="getGame?.boundary"
+            :search-center="getGameBoundary"
             :postal-code="getGame?.region?.zipcode"
             :game-city="getGame?.region?.description?.split(',')[0] || getGame?.region?.name"
             @select="setPlace"
@@ -92,7 +92,7 @@
           <p v-if="locationDisabled">{{ t('pages.round.image_first') }}</p>
           <bike-tag-map
             variant="play/input"
-            :gps="isGps ? gps : getGame?.boundary?.lat ? getGame?.boundary : undefined"
+            :gps="isGps ? gps : getGameBoundary"
             :start="center"
             @dragend="updateMarker"
           />
@@ -189,6 +189,7 @@ const store = useBikeTagStore()
 const toast = inject('toast')
 const { t } = useI18n()
 const boundary = ref({})
+const regionCenter = ref(null)
 const isInBoundary = ref(false)
 const confirmNoGPS = ref(false)
 const confirmedNoGPS = ref(false)
@@ -202,6 +203,15 @@ const getGameName = computed(() => store.getGameName)
 const getPlayerId = computed(() => store.getPlayerId)
 const getCurrentBikeTag = computed(() => store.getCurrentBikeTag)
 const getGame = computed(() => store.getGame)
+const getGameBoundary = computed(() => {
+  const gameBoundary = getGame.value?.boundary
+  return hasGpsCoordinates(
+    gameBoundary?.lat,
+    gameBoundary?.lng ?? gameBoundary?.long,
+  )
+    ? gameBoundary
+    : regionCenter.value
+})
 const getPlayerName = computed(() => store.getPlayerName ?? props.tag?.foundPlayer ?? '')
 const isGps = computed(() => hasGpsCoordinates(gps.value.lat, gps.value.lng))
 const getLocation = computed(() => {
@@ -220,10 +230,11 @@ const hideModal = () => (showModal.value = false)
 const onSubmit = async (e) => {
   e.preventDefault()
   uploadInProgress.value = true
+  const gameBoundary = getGameBoundary.value
   const gpsIsDefault =
     !hasGpsCoordinates(gps.value.lat, gps.value.lng) ||
-    (gps.value.lat === getGame.value?.boundary?.lat &&
-      gps.value.lng === getGame.value?.boundary?.lng)
+    (gps.value.lat === gameBoundary?.lat &&
+      gps.value.lng === (gameBoundary?.lng ?? gameBoundary?.long))
 
   /// Attempts to fix the tagnumber === #NaN issue
   if (!getCurrentBikeTag?.tagnumber) {
@@ -533,6 +544,11 @@ onMounted(function () {
     const regionData = await store.getRegionPolygon(getGame.value.region)
     if (regionData) {
       boundary.value = regionData.geojson
+      const regionLat = Number(regionData.lat)
+      const regionLng = Number(regionData.lon)
+      if (hasGpsCoordinates(regionLat, regionLng)) {
+        regionCenter.value = { lat: regionLat, lng: regionLng }
+      }
     }
 
     player.value = getPlayerName.value
