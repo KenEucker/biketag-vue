@@ -8,6 +8,7 @@ import {
   getProfileAuthorization,
   HttpStatusCode,
   log,
+  requireGlobalAdmin,
 } from './common'
 
 export default async (req: Request) => {
@@ -44,6 +45,14 @@ export default async (req: Request) => {
     const updatePayload = await getPayloadOpts(req)
     const input = updatePayload.tag ?? updatePayload
     const metadataOnly = updatePayload.metadataOnly === true
+    // The editor uses metadata-only requests. General SDK updates can move
+    // images and bypass the current-round restriction, so reserve them for admins.
+    if (!metadataOnly && !requireGlobalAdmin(profile)) {
+      return new Response('Admin access required for general updates', {
+        status: HttpStatusCode.Unauthorized,
+        headers,
+      })
+    }
     if (metadataOnly && (!Number.isSafeInteger(input.tagnumber) || input.tagnumber < 1)) {
       return new Response(JSON.stringify({ error: 'A valid tag number is required' }), {
         status: HttpStatusCode.BadRequest,
@@ -99,6 +108,21 @@ export default async (req: Request) => {
         hash: game.mainhash,
         cached: false,
         resize: false,
+      }
+      // Historical edits are reserved for the global admin. An ambassador's
+      // editor covers the current mystery and the previous tag's find.
+      if (!requireGlobalAdmin(profile)) {
+        const latest = await biketag.getTag({ game: biketagOpts.game }, updateOptions)
+        const currentNumber = (latest.data as Tag | null)?.tagnumber
+        const otherFields = input.tagnumber === currentNumber ? foundEditFields : mysteryEditFields
+        if (!latest.success || !currentNumber ||
+          (input.tagnumber !== currentNumber && input.tagnumber !== currentNumber - 1) ||
+          otherFields.some((field) => input[field] !== undefined)) {
+          return new Response(JSON.stringify({ error: 'Only the current round may be edited' }), {
+            status: HttpStatusCode.Unauthorized,
+            headers,
+          })
+        }
       }
       const existingResponse = await biketag.getTags(
         { game: biketagOpts.game, tagnumbers: [input.tagnumber] },

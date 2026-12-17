@@ -5,6 +5,7 @@ import BikeTags from '@/views/BikeTags.vue'
 import Dashboard from '@/views/Dashboard.vue'
 import Delete from '@/views/Delete.vue'
 import Edit from '@/views/Edit.vue'
+import AdminTagEdit from '@/views/AdminTagEdit.vue'
 import EmailTest from '@/views/EmailTest.vue'
 import GameSettings from '@/views/GameSettings.vue'
 import Home from '@/views/Home.vue'
@@ -92,6 +93,12 @@ const protectedRoutes: Array<RouteRecordRaw> = isAuthenticationEnabled()
         name: 'Delete',
         beforeEnter: authGuard,
         component: Delete,
+      },
+      {
+        path: '/admin-tag-edit',
+        name: 'AdminTagEdit',
+        beforeEnter: authGuard,
+        component: AdminTagEdit,
       },
       {
         path: '/edit',
