@@ -272,6 +272,7 @@ function handlerHarness({
           queuehash: 'queue',
         })
         config() {}
+        async getTag() { return { success: true, data: current } }
         async getTags(payload, options) {
           calls.push({ method: 'getTags', payload, options })
           return {
@@ -289,7 +290,8 @@ function handlerHarness({
     './common': {
       acceptCorsHeaders: () => ({}),
       getProfileAuthorization: async () =>
-        profile === undefined ? { sub: 'admin', isBikeTagAmbassador: true } : profile,
+        profile === undefined ? { sub: 'admin', isBikeTagAmbassador: true, isBikeTagAdmin: !metadataOnly } : { ...profile, isBikeTagAdmin: profile?.isBikeTagAdmin || (!metadataOnly && !!profile) },
+      requireGlobalAdmin: (profile) => !!profile?.isBikeTagAdmin,
       getPayloadOpts: async () => ({
         ...(metadataOnly ? { metadataOnly: true } : {}),
         ...(payload ?? {
@@ -449,6 +451,7 @@ test('handler refuses invalid identity, missing tags, read failures and mismatch
           ambassadorId: 'admin',
         },
         existing: previous,
+        profile: { sub: 'admin', isBikeTagAdmin: true },
       },
       400,
     ],
@@ -580,4 +583,16 @@ test('installed SDK still moves and renames images and generates variants throug
         command.input.Key === `${targetBase}.jpg`,
     ),
   )
+})
+
+test('ambassadors cannot edit historical tags or the other half of the current round', async () => {
+  for (const tag of [
+    { tagnumber: 1698, hint: 'historical' },
+    { tagnumber: 1699, hint: 'previous mystery' },
+    { tagnumber: 1700, foundPlayer: 'unrelated find' },
+  ]) {
+    const flow = handlerHarness({ payload: { tag, ambassadorId: 'admin' } })
+    assert.equal((await flow.run()).status, 401)
+    assert.equal(flow.calls.some((call) => call.method === 'updateTag'), false)
+  }
 })
