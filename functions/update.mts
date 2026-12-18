@@ -163,7 +163,12 @@ export default async (req: Request) => {
         const changes = Object.fromEntries(
           [...mysteryEditFields, ...foundEditFields]
             .filter((field) => input[field] !== undefined)
-            .map((field) => [field, input[field]]),
+            .map((field) => [
+              field,
+              (field === 'mysteryPlayer' || field === 'foundPlayer') && typeof input[field] === 'string'
+                ? input[field].trim()
+                : input[field],
+            ]),
         )
         // The AWS adapter safely applies partial edits to the existing record.
         // Other adapters retain the complete object they previously received.

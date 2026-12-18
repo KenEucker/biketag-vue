@@ -12,6 +12,9 @@ export const adminEditableFields = [
 
 export type AdminTagChanges = Partial<Pick<Tag, (typeof adminEditableFields)[number]>>
 
+// Preserve spaces within names while removing accidental whitespace at the edges.
+export const normalizePlayerName = (name: string) => name.trim()
+
 /** Link only matching, nonempty credits. Independent historical credits remain untouched. */
 export function planAdminTagEdits(
   tag: Tag,
@@ -22,27 +25,34 @@ export function planAdminTagEdits(
   const patches = new Map<number, AdminTagChanges>()
   const add = (number: number, patch: AdminTagChanges) =>
     patches.set(number, { ...patches.get(number), ...patch })
+  const normalized = { ...changes }
+  for (const field of ['mysteryPlayer', 'foundPlayer'] as const) {
+    if (typeof normalized[field] === 'string')
+      normalized[field] = normalizePlayerName(normalized[field])
+  }
   const changed = Object.fromEntries(
     adminEditableFields
       .filter(
         (field) =>
-          changes[field] !== undefined &&
-          JSON.stringify(changes[field]) !== JSON.stringify(tag[field]),
+          normalized[field] !== undefined &&
+          JSON.stringify(normalized[field]) !== JSON.stringify(tag[field]),
       )
-      .map((field) => [field, changes[field]]),
+      .map((field) => [field, normalized[field]]),
   ) as AdminTagChanges
   if (Object.keys(changed).length) add(tag.tagnumber, changed)
   if (
     changed.mysteryPlayer !== undefined &&
-    tag.mysteryPlayer &&
-    previous?.foundPlayer === tag.mysteryPlayer
+    tag.mysteryPlayer?.trim() &&
+    previous?.foundPlayer != null &&
+    normalizePlayerName(previous.foundPlayer) === normalizePlayerName(tag.mysteryPlayer)
   ) {
     add(previous.tagnumber, { foundPlayer: changed.mysteryPlayer })
   }
   if (
     changed.foundPlayer !== undefined &&
-    tag.foundPlayer &&
-    next?.mysteryPlayer === tag.foundPlayer
+    tag.foundPlayer?.trim() &&
+    next?.mysteryPlayer != null &&
+    normalizePlayerName(next.mysteryPlayer) === normalizePlayerName(tag.foundPlayer)
   ) {
     add(next.tagnumber, { mysteryPlayer: changed.foundPlayer })
   }
