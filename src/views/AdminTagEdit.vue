@@ -89,6 +89,7 @@ import type { Tag } from 'biketag'
 import { getApiUrl } from '@/common'
 import {
   adminEditableFields,
+  normalizePlayerName,
   tagEditFingerprint,
   type AdminTagChanges,
 } from '@/common/admin-tag-edits'
@@ -112,13 +113,17 @@ const gps = reactive({ lat: 0, long: 0, alt: 0 })
 const baseline = ref<Record<string, unknown>>({})
 const linkedPrevious = computed(
   () =>
-    !!loaded.value?.tag.mysteryPlayer &&
-    loaded.value.previous?.foundPlayer === loaded.value.tag.mysteryPlayer,
+    !!loaded.value?.tag.mysteryPlayer?.trim() &&
+    loaded.value.previous?.foundPlayer != null &&
+    normalizePlayerName(loaded.value.previous.foundPlayer) ===
+      normalizePlayerName(loaded.value.tag.mysteryPlayer),
 )
 const linkedNext = computed(
   () =>
-    !!loaded.value?.tag.foundPlayer &&
-    loaded.value.next?.mysteryPlayer === loaded.value.tag.foundPlayer,
+    !!loaded.value?.tag.foundPlayer?.trim() &&
+    loaded.value.next?.mysteryPlayer != null &&
+    normalizePlayerName(loaded.value.next.mysteryPlayer) ===
+      normalizePlayerName(loaded.value.tag.foundPlayer),
 )
 const changes = computed<AdminTagChanges>(() => {
   if (!loaded.value) return {}

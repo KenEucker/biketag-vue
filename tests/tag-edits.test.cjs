@@ -596,3 +596,13 @@ test('ambassadors cannot edit historical tags or the other half of the current r
     assert.equal(flow.calls.some((call) => call.method === 'updateTag'), false)
   }
 })
+
+test('metadata edits preserve internal spaces and trim player name edges', async () => {
+  const flow = handlerHarness({
+    payload: { tag: { tagnumber: 1700, mysteryPlayer: '  EC dubs  ', hint: ' keep spaces ' }, ambassadorId: 'admin' },
+  })
+  assert.equal((await flow.run()).status, 200)
+  const update = flow.calls.find((call) => call.method === 'updateTag')
+  assert.equal(update.payload.mysteryPlayer, 'EC dubs')
+  assert.equal(update.payload.hint, ' keep spaces ')
+})

@@ -133,3 +133,25 @@ test('partial failures identify completed updates', async () => {
   assert.equal(response.status, 502)
   assert.deepEqual((await response.json()).completed, [21])
 })
+
+test('player corrections trim only outer whitespace on both linked records', () => {
+  assert.deepEqual(
+    edits.planAdminTagEdits(
+      { ...tag, mysteryPlayer: 'EC dubs' },
+      { ...previous, foundPlayer: 'EC dubs ' },
+      next,
+      { mysteryPlayer: '  ECdubs \t', hint: ' keep spaces ' },
+    ),
+    [
+      { tagnumber: 21, changes: { mysteryPlayer: 'ECdubs', hint: ' keep spaces ' } },
+      { tagnumber: 20, changes: { foundPlayer: 'ECdubs' } },
+    ],
+  )
+  assert.deepEqual(
+    edits.planAdminTagEdits(tag, previous, next, { foundPlayer: '  Sam T  ' }),
+    [
+      { tagnumber: 21, changes: { foundPlayer: 'Sam T' } },
+      { tagnumber: 22, changes: { mysteryPlayer: 'Sam T' } },
+    ],
+  )
+})
