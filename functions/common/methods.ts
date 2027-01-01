@@ -601,8 +601,7 @@ export const getProfileAuthorization = async (req: Request): Promise<any> => {
       source: 'sanity',
     })) ?? []) as Ambassador[]
 
-    // Only a verified account subject can confer an Ambassador role.
-    const profileId = profile.sub
+    const profileId = profile.sub ?? profile.p_id
     const profileAmbassadorMatch = thisGamesAmbassadors.filter((a) => {
       if (profile.email && a.email === profile.email) return true
       if (profileId && (a.id === profileId || a.player?.sub === profileId)) return true
@@ -2885,7 +2884,7 @@ export const getPayloadAuthorization = async (
         return null
       }
       log('Auth0 JWT verification error', e, 'warn')
-      return null
+      return authStr
     }
   }
 

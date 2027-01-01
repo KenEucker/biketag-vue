@@ -30,6 +30,7 @@ import {
   getTokenFromCookie,
   isGlobalAdminEmail,
   isScreeningEnabled,
+  resolveBikeTagJwtToken,
   setProfileCookie,
   setRegionPolygonInCookie,
   summarizeTagGps,
@@ -59,7 +60,7 @@ export const initBikeTagStore = () => {
       verbose: getQueryParam(window, 'debug_a') === 'true' || BikeTagEnv.DEBUG_FE === 'true',
       host: new URL(getApiUrl(), window.location.origin).href,
       clientToken: getTokenFromCookie(),
-      getPlayerAccessToken: async (id: string) => useBikeTagStore().getPlayerAccessToken?.(id),
+      // game: gameName,
       ...getBikeTagClientOpts(window),
     }
 
@@ -78,7 +79,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
   state: (): BikeTagStoreState => ({
     fetchingData: false,
     dataFetched: false,
-    getPlayerAccessToken: undefined,
+    credentialsFetched: false,
     lastCacheResetTime: 0,
     cacheResetInterval: parseInt(BikeTagEnv.CACHE_RESET_INTERVAL),
     gameName,
@@ -178,7 +179,6 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
           this.auth0Token = token || this.auth0Token || profile.token || ''
         }
 
-        const requestedToken = this.auth0Token
         const response = await client
           .plainRequest({
             method: 'GET',
@@ -191,22 +191,22 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
             console.error('error fetching profile', e)
             return e
           })
-        if (requestedToken !== this.auth0Token) return this.profile
         if (response.status == 200) {
-          const data = typeof response.data === 'string' ? JSON.parse(response.data) : response.data
-          const active = this.SET_PROFILE(data)
-          await this.fetchCredentials()
-          return active
+          if (typeof response.data === 'string') {
+            const biketagProfile = JSON.parse(response.data)
+            return this.SET_PROFILE(biketagProfile)
+          } else if (typeof response.data === 'object') {
+            return this.SET_PROFILE(response.data)
+          }
+          await this.fetchCredentials(true)
         } else if (response.status === 400) {
           return { error: response.data.error }
         }
       } else if (token?.length) {
         this.auth0Token = token
-        await this.fetchCredentials()
         return this.profile
       }
 
-      if (!profile) this.auth0Token = ''
       return this.SET_PROFILE(profile)
     },
     async setGame(newGameName?: string) {
@@ -258,21 +258,20 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     async fetchCredentials(fetchNewCredentials = false) {
       const player = this.profile?.sub
       if (!player) return false
-      try {
-        const { clientPlayerId, clientToken } = client.config().biketag
-        const authorization =
-          !fetchNewCredentials && clientPlayerId === player && clientToken
-            ? clientToken
-            : `player-id ${player}`
-        const credentials = await client.fetchCredentials(authorization)
-        const token = credentials.biketag?.clientToken
-        if (!token || player !== this.profile?.sub) return false
-        if (token !== this.token) this.token = setTokenInCookie(token)
-        return true
-      } catch (e: any) {
-        debug(BikeTagDefaults.store, e?.message ?? 'Credential refresh failed', 'warn')
-        return false
+      const samePlayer = client.config().biketag?.clientPlayerId === player
+      if (!this.credentialsFetched || fetchNewCredentials || !samePlayer) {
+        this.credentialsFetched = false
+        try {
+          const biketagConf = await client.fetchCredentials(`player-id ${player}`)
+          if (!biketagConf?.biketag?.clientToken || this.profile?.sub !== player) return false
+          this.token = setTokenInCookie(biketagConf.biketag.clientToken)
+          this.credentialsFetched = true
+        } catch (e: any) {
+          console.error('error fetching credentials', e)
+          return false
+        }
       }
+      return true
     },
     async FetchAllData(
       opts: {
@@ -1336,7 +1335,19 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
     },
     async ensureScreeningAuth(): Promise<string | undefined> {
-      return (await this.fetchCredentials()) ? this.token : undefined
+      let token = resolveBikeTagJwtToken(this.token)
+
+      if (!token?.length && this.profile?.sub) {
+        await this.fetchCredentials(true)
+        token = resolveBikeTagJwtToken(this.token)
+      }
+
+      if (token?.length) {
+        this.token = token
+        client.config({ biketag: { clientToken: token } } as any, false, true)
+      }
+
+      return token
     },
     async applyPlayerRejectedUploadState(rejected: PlayerRejectedUpload) {
       await this.fetchQueuedTags(false)
@@ -1547,8 +1558,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         'info',
       )
       if (d.foundImage && !d.foundImageUrl) {
-        if (!(await this.fetchCredentials()))
-          throw new Error('Could not establish player credentials')
+        if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
         d.playerId = this.profile.sub
 
         await observeSubmissionStage(
@@ -1601,8 +1611,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     },
     async addMysteryTag(d: any, record?: SubmissionStageRecorder) {
       if (d.mysteryImage && !d.mysteryImageUrl) {
-        if (!(await this.fetchCredentials()))
-          throw new Error('Could not establish player credentials')
+        if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
         d.playerId = this.profile.sub
 
         await observeSubmissionStage(
@@ -1735,14 +1744,6 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
 
     SET_PROFILE(profile?: any) {
       const oldState = this.profile
-      if (!profile || profile.sub !== oldState?.sub) {
-        this.token = setTokenInCookie('')
-        const biketag = client.config().biketag
-        client.config(
-          { biketag: { ...biketag, clientPlayerId: undefined, clientToken: undefined } },
-          true,
-        )
-      }
 
       if (profile) {
         profile = { ...profile }
@@ -1753,12 +1754,10 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
 
       if (
-        profile &&
-        (profile.sub !== oldState?.sub ||
-          profile.name !== oldState?.name ||
-          profile?.user_metadata?.name !== oldState?.user_metadata?.name ||
-          profile?.isBikeTagAmbassador !== oldState?.isBikeTagAmbassador ||
-          profile?.isBikeTagAdmin !== oldState?.isBikeTagAdmin)
+        (profile && (profile.sub !== oldState?.sub || profile.name !== oldState?.name)) ||
+        profile?.user_metadata?.name !== oldState?.user_metadata?.name ||
+        profile?.isBikeTagAmbassador !== oldState?.isBikeTagAmbassador ||
+        profile?.isBikeTagAdmin !== oldState?.isBikeTagAdmin
       ) {
         this.profile = profile
         setProfileCookie(profile)

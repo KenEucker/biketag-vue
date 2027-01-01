@@ -45,13 +45,6 @@ const { t } = useI18n()
 const toast = inject('toast')
 const auth0 = isAuthenticationEnabled() ? useAuth0() : undefined
 
-if (auth0) {
-  store.getPlayerAccessToken = async (player) => {
-    if (auth0.isAuthenticated.value && auth0.user.value?.sub === player)
-      return auth0.getAccessTokenSilently()
-  }
-}
-
 // computed
 const isLogout = computed(() => router.currentRoute.value.name === 'Logout')
 const isNotLanding = computed(() => gameIsSet.value && router.currentRoute.value.name !== 'Landing')
@@ -109,8 +102,6 @@ onMounted(async () => {
       async ([loading, isAuth]) => {
         if (!loading && isAuth) {
           await checkAuth()
-        } else if (!loading && store.getProfile?.sub?.includes('|')) {
-          await store.setProfile()
         }
       },
       { immediate: true },

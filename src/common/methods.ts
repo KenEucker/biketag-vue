@@ -89,8 +89,7 @@ export const getBikeTagJwtAuthHeaders = (token?: string): Record<string, string>
 
 export const setTokenInCookie = (token: string, tokenCookieKey = 'token'): string => {
   const { cookies } = useCookies()
-  if (token) cookies.set(tokenCookieKey, token)
-  else cookies.remove(tokenCookieKey)
+  cookies.set(tokenCookieKey, token)
   return token
 }
 
