@@ -89,6 +89,10 @@
         Game Settings
       </router-link>
 
+      <router-link v-if="isBikeTagAdmin" to="/admin-tag-edit" class="action-button">
+        Edit Any Tag
+      </router-link>
+
       <router-link v-if="isBikeTagAdmin" to="/tag-metadata" class="action-button">
         <span class="icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

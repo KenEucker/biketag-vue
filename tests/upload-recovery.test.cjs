@@ -448,7 +448,7 @@ test('a failed signature renewal stops recovery without another transfer', async
 
 test('the actual SDK retries only PUT with a fresh URL and preserves both found and mystery files', async (t) => {
   const previousWindow = globalThis.window
-  globalThis.window = {}
+  globalThis.window = { location: { hostname: 'demo.biketag.org' } }
   t.after(() => {
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow
@@ -465,9 +465,8 @@ test('the actual SDK retries only PUT with a fresh URL and preserves both found 
     const clients = []
     let failAlways = false
     class TestSDK extends BikeTagClient {
-      constructor(config) {
-        super(config)
-        clients.push(this)
+      setGameContext(game) {
+        const context = super.setGameContext(game)
         this.awsClient.send = async (command) => {
           reads.push(command.input.Key)
           assert.equal(command.constructor.name, 'GetObjectCommand')
@@ -477,6 +476,12 @@ test('the actual SDK retries only PUT with a fresh URL and preserves both found 
               : [{ tagnumber: 42, mysteryPlayer: 'Previous rider' }]
           return { Body: new Blob([JSON.stringify(data)]).stream() }
         }
+        return context
+      }
+
+      constructor(config) {
+        super(config)
+        clients.push(this)
         this.fetcher.defaults.adapter = async (config) => {
           const payload = JSON.parse(config.data)
           signs.push(payload)
@@ -487,6 +492,13 @@ test('the actual SDK retries only PUT with a fresh URL and preserves both found 
           }
         }
         this.plainFetcher.defaults.adapter = async (config) => {
+          if (config.url.endsWith('/authorize')) {
+            assert.equal(JSON.parse(config.data).p_id, 'player-42')
+            return {
+              ...response(config),
+              data: `header.${Buffer.from(JSON.stringify({ p_id: 'player-42', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.signature`,
+            }
+          }
           puts.push(config)
           config.onUploadProgress(progress(config.data.byteLength, config.data.byteLength))
           if (puts.length === 1 || failAlways) throw networkError()
@@ -497,6 +509,8 @@ test('the actual SDK retries only PUT with a fresh URL and preserves both found 
     const sdk = new TestSDK({
       game: 'demo',
       host: 'https://demo.biketag.org/api',
+      clientKey: 'test-key',
+      clientPlayerId: 'player-42',
       clientToken: `header.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.signature`,
       aws: { region: 'sfo2', accessKeyId: 'dummy', secretAccessKey: 'dummy' },
     })

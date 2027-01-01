@@ -256,17 +256,26 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
     },
     async fetchCredentials(fetchNewCredentials = false) {
-      if (!this.credentialsFetched || fetchNewCredentials) {
-        try {
-          const biketagConf = await client.fetchCredentials(`player-id ${this.profile.sub}`)
-          if (biketagConf?.biketag?.clientToken) {
-            this.token = setTokenInCookie(biketagConf.biketag.clientToken)
-            debug(`${BikeTagDefaults.store}::credentials`, 'token set')
-          }
-        } catch (e: any) {
-          console.error('error fetching credentials', e)
-        }
+      const player = this.profile?.sub
+      if (!player) return false
+      // Let the SDK check the cached token's player and expiry, including on first load.
+      const cached = client.config({ biketag: { clientPlayerId: player } }).biketag?.clientToken
+      this.credentialsFetched = false
+      try {
+        const credentials = await client
+          .fetchCredentials(!fetchNewCredentials && cached ? cached : `player-id ${player}`)
+          .catch((error) => {
+            if (!fetchNewCredentials || !cached || this.profile?.sub !== player) throw error
+            return client.fetchCredentials(cached)
+          })
+        const token = credentials?.biketag?.clientToken
+        if (!token || this.profile?.sub !== player) return false
+        if (token !== cached) this.token = setTokenInCookie(token)
         this.credentialsFetched = true
+        return true
+      } catch (e: any) {
+        console.error('error fetching credentials', e)
+        return false
       }
     },
     async FetchAllData(
@@ -1554,6 +1563,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         'info',
       )
       if (d.foundImage && !d.foundImageUrl) {
+        if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
         d.playerId = this.profile.sub
 
         await observeSubmissionStage(
@@ -1606,6 +1616,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     },
     async addMysteryTag(d: any, record?: SubmissionStageRecorder) {
       if (d.mysteryImage && !d.mysteryImageUrl) {
+        if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
         d.playerId = this.profile.sub
 
         await observeSubmissionStage(
@@ -1748,7 +1759,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
 
       if (
-        (profile && profile?.name !== oldState?.name) ||
+        (profile && (profile.sub !== oldState?.sub || profile.name !== oldState?.name)) ||
         profile?.user_metadata?.name !== oldState?.user_metadata?.name ||
         profile?.isBikeTagAmbassador !== oldState?.isBikeTagAmbassador ||
         profile?.isBikeTagAdmin !== oldState?.isBikeTagAdmin

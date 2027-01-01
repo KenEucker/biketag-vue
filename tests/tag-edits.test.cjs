@@ -255,6 +255,7 @@ function handlerHarness({
   payload,
   profile,
   existing = current,
+  queue = [],
   readSuccess = true,
   result,
   metadataOnly = true,
@@ -272,6 +273,8 @@ function handlerHarness({
           queuehash: 'queue',
         })
         config() {}
+        async getTag() { return { success: true, data: current } }
+        async getQueue() { return { success: true, data: queue } }
         async getTags(payload, options) {
           calls.push({ method: 'getTags', payload, options })
           return {
@@ -289,7 +292,8 @@ function handlerHarness({
     './common': {
       acceptCorsHeaders: () => ({}),
       getProfileAuthorization: async () =>
-        profile === undefined ? { sub: 'admin', isBikeTagAmbassador: true } : profile,
+        profile === undefined ? { sub: 'admin', isBikeTagAmbassador: true, isBikeTagAdmin: true } : profile,
+      requireGlobalAdmin: (profile) => !!profile?.isBikeTagAdmin,
       getPayloadOpts: async () => ({
         ...(metadataOnly ? { metadataOnly: true } : {}),
         ...(payload ?? {
@@ -308,6 +312,7 @@ function handlerHarness({
         NoContent: 204,
         MethodNotAllowed: 405,
         Unauthorized: 401,
+        Forbidden: 403,
         BadRequest: 400,
         NotFound: 404,
         InternalServerError: 500,
@@ -364,29 +369,50 @@ test('general endpoint preserves wrapped image moves and resize options without 
   assert.deepEqual(flow.calls, [{ method: 'updateTag', payload: tag, options: { source: 'aws' } }])
 })
 
-test('general endpoint preserves the flat payload used by the SDK HTTP adapter', async () => {
-  const payload = { ...current, folder: 'queue', resize: true, hash: 'queue', playerId: 'rider' }
-  const flow = handlerHarness({
-    metadataOnly: false,
-    payload,
-    profile: { sub: 'rider', p_id: 'rider' },
-  })
-  assert.equal((await flow.run()).status, 200)
-  assert.deepEqual(flow.calls, [
-    {
+const rider = { sub: 'rider', p_id: 'rider' }
+const completed = {
+  ...current,
+  tagnumber: 1701,
+  foundPlayer: current.mysteryPlayer,
+  foundImageUrl: image(1700, 'found--abc123').replace('/main/', '/queue/'),
+  mysteryImageUrl: image(1701, 'mystery--abc123').replace('/main/', '/queue/'),
+}
+
+test('rider can submit a completed SDK round using only their stored queue images', async () => {
+  for (const folder of ['queue', undefined]) {
+    const payload = {
+      ...completed, folder, discussionUrl: '{"postToReddit":true}',
+      mysteryImageUrl: completed.mysteryImageUrl.replace('.webp', '.jpg'),
+      host: 'ignored', resize: true,
+    }
+    const flow = handlerHarness({ metadataOnly: false, payload, profile: rider, queue: [completed] })
+    assert.equal((await flow.run()).status, 200)
+    assert.deepEqual(flow.calls, [{
       method: 'updateTag',
-      payload: { ...payload, imgur: { hash: 'queue' } },
-      options: { source: 'aws' },
-    },
-  ])
+      payload: { ...completed, folder: 'queue', discussionUrl: payload.discussionUrl },
+      options: { source: 'aws', folder: 'queue' },
+    }])
+  }
+})
+
+test('rider cannot make general updates, redirect images or change another submission', async () => {
+  const other = { ...completed, playerId: 'other' }
+  for (const [changes, queue = [completed]] of [
+    [{ playerId: 'other' }], [{ folder: 'main' }], [{ tag: completed }],
+    [{ hash: 'main' }], [{ game: 'other' }], [{ mysteryImage: 'bytes' }], [{ foundImageUrl: '' }],
+    [{ mysteryImageUrl: current.mysteryImageUrl }], [{ indexOnlyFoundRepair: true }],
+    [{ tagnumber: 1700 }], [{}, [other]], [{}, [completed, other]], [{}, []],
+  ]) {
+    const flow = handlerHarness({
+      metadataOnly: false, profile: rider, payload: { ...completed, ...changes }, queue,
+    })
+    assert.equal((await flow.run()).status, 403)
+    assert.equal(flow.calls.length, 0)
+  }
 })
 
 test('general flat updates keep the existing queue default while wrapped tags use SDK defaults', async () => {
-  const flat = handlerHarness({
-    metadataOnly: false,
-    payload: { ...current },
-    profile: { p_id: 'rider' },
-  })
+  const flat = handlerHarness({ metadataOnly: false, payload: { ...current } })
   assert.equal((await flat.run()).status, 200)
   assert.equal(flat.calls[0].payload.folder, 'queue')
   assert.equal(flat.calls[0].payload.imgur.hash, 'queue')
@@ -438,8 +464,10 @@ test('handler refuses invalid identity, missing tags, read failures and mismatch
         profile: { sub: 'stranger', p_id: 'stranger' },
         payload: { tag: { tagnumber: 1700, playerId: 'stranger', hint: 'oops' } },
       },
-      401,
+      403,
     ],
+    [{ profile: rider, payload: { tag: { ...current }, ambassadorId: 'rider' } }, 403],
+    [{ payload: { tag: { ...current, foundImage: 'bytes' } } }, 403],
     [{ existing: null }, 404],
     [{ readSuccess: false }, 503],
     [
@@ -449,6 +477,7 @@ test('handler refuses invalid identity, missing tags, read failures and mismatch
           ambassadorId: 'admin',
         },
         existing: previous,
+        profile: { sub: 'admin', isBikeTagAdmin: true },
       },
       400,
     ],
@@ -580,4 +609,27 @@ test('installed SDK still moves and renames images and generates variants throug
         command.input.Key === `${targetBase}.jpg`,
     ),
   )
+})
+
+test('ambassadors cannot edit historical tags or the other half of the current round', async () => {
+  for (const tag of [
+    { tagnumber: 1698, hint: 'historical' },
+    { tagnumber: 1699, hint: 'previous mystery' },
+    { tagnumber: 1700, foundPlayer: 'unrelated find' },
+  ]) {
+    const flow = handlerHarness({ profile: { sub: 'admin', isBikeTagAmbassador: true }, payload: { tag, ambassadorId: 'admin' } })
+    assert.equal((await flow.run()).status, 403)
+    assert.equal(flow.calls.some((call) => call.method === 'updateTag'), false)
+  }
+})
+
+test('metadata edits preserve internal spaces and trim player name edges', async () => {
+  const flow = handlerHarness({
+    profile: { sub: 'admin', isBikeTagAmbassador: true },
+    payload: { tag: { tagnumber: 1700, mysteryPlayer: '  EC dubs  ', hint: ' keep spaces ' }, ambassadorId: 'admin' },
+  })
+  assert.equal((await flow.run()).status, 200)
+  const update = flow.calls.find((call) => call.method === 'updateTag')
+  assert.equal(update.payload.mysteryPlayer, 'EC dubs')
+  assert.equal(update.payload.hint, ' keep spaces ')
 })
