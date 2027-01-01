@@ -1,5 +1,5 @@
 import BikeTagClient from 'biketag'
-import { PlayerClient } from '../common/player-client'
+import { decodeJwt } from 'jose'
 import { Achievement, Game, Player, Tag } from 'biketag/dist/common/schema'
 import { defineStore } from 'pinia'
 import { queueTagWithUploadRecovery } from '../common/upload-recovery'
@@ -72,7 +72,7 @@ export const initBikeTagStore = () => {
     })
 
     /// TODO: create a helper for the instantiation of the biketag client (use singleton?)
-    client = new PlayerClient(biketagClientOpts)
+    client = new BikeTagClient(biketagClientOpts)
   }
 }
 
@@ -80,7 +80,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
   state: (): BikeTagStoreState => ({
     fetchingData: false,
     dataFetched: false,
-    credentialsFetched: false,
+    getPlayerAccessToken: undefined,
     lastCacheResetTime: 0,
     cacheResetInterval: parseInt(BikeTagEnv.CACHE_RESET_INTERVAL),
     gameName,
@@ -259,23 +259,43 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     },
     async fetchCredentials(fetchNewCredentials = false) {
       const player = this.profile?.sub
-      if (!player || (player.includes('|') && !this.auth0Token)) return false
-      if (
-        !this.credentialsFetched ||
-        fetchNewCredentials ||
-        client.config().biketag?.clientPlayerId !== player
-      ) {
-        try {
-          const biketagConf = await client.fetchCredentials(`player-id ${player}`)
-          if (player !== this.profile?.sub || !biketagConf?.biketag?.clientToken) return false
-          this.credentialsFetched = true
-          this.token = setTokenInCookie(biketagConf.biketag.clientToken)
-        } catch (e: any) {
-          debug(BikeTagDefaults.store, e?.message ?? 'Credential refresh failed', 'warn')
-          return false
+      if (!player) return false
+      try {
+        const current = client.config().biketag
+        if (!fetchNewCredentials && current?.clientPlayerId === player && current.clientToken) {
+          const { p_id, exp } = decodeJwt(current.clientToken)
+          if (p_id === player && exp && exp > Date.now() / 1000 + 60) return true
         }
+
+        let token: string | undefined
+        if (player.includes('|')) {
+          const accessToken = await this.getPlayerAccessToken?.()
+          if (!accessToken) return false
+          const { data } = await client.plainRequest({
+            method: 'POST',
+            url: getApiUrl('authorize'),
+            headers: { authorization: `Bearer ${accessToken}` },
+            data: {
+              p_id: player,
+              client_id: window.location.hostname.replace(/^[^.]+\.(?=[^.]+\.)/, ''),
+              client_assertion: BikeTagEnv.B_KEY,
+              grant_type: 'biketag_origin_assertion',
+            },
+          })
+          if (player !== this.profile?.sub || decodeJwt(data).p_id !== player) return false
+          token = data
+          client.config({ biketag: { clientPlayerId: player, clientToken: token } })
+        } else {
+          const credentials = await client.fetchCredentials(`player-id ${player}`)
+          token = credentials.biketag?.clientToken
+        }
+        if (!token || player !== this.profile?.sub) return false
+        this.token = setTokenInCookie(token)
+        return true
+      } catch (e: any) {
+        debug(BikeTagDefaults.store, e?.message ?? 'Credential refresh failed', 'warn')
+        return false
       }
-      return true
     },
     async FetchAllData(
       opts: {
@@ -1751,36 +1771,42 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     SET_PROFILE(profile?: any) {
       const oldState = this.profile
       if (!profile || profile.sub !== oldState?.sub) {
-        this.credentialsFetched = false
         this.token = setTokenInCookie('')
-        const config = client.config()
         client.config(
-          { biketag: { ...config.biketag, clientToken: undefined, clientPlayerId: undefined } },
+          {
+            biketag: {
+              ...client.config().biketag,
+              clientPlayerId: undefined,
+              clientToken: undefined,
+            },
+          },
           true,
         )
       }
 
-      if (!profile) {
-        setProfileCookie()
-        this.profile = getProfileFromCookie()
-        return this.profile
-      }
-      profile = { ...profile }
-      if (isGlobalAdminEmail(profile.email)) {
-        profile.isBikeTagAdmin = true
-        profile.isBikeTagAmbassador = true
+      if (profile) {
+        profile = { ...profile }
+        if (isGlobalAdminEmail(profile.email)) {
+          profile.isBikeTagAdmin = true
+          profile.isBikeTagAmbassador = true
+        }
       }
 
       if (
-        profile.sub !== oldState?.sub ||
-        profile.name !== oldState?.name ||
-        profile?.user_metadata?.name !== oldState?.user_metadata?.name ||
-        profile?.isBikeTagAmbassador !== oldState?.isBikeTagAmbassador ||
-        profile?.isBikeTagAdmin !== oldState?.isBikeTagAdmin
+        profile &&
+        (profile.sub !== oldState?.sub ||
+          profile.name !== oldState?.name ||
+          profile?.user_metadata?.name !== oldState?.user_metadata?.name ||
+          profile?.isBikeTagAmbassador !== oldState?.isBikeTagAmbassador ||
+          profile?.isBikeTagAdmin !== oldState?.isBikeTagAdmin)
       ) {
         this.profile = profile
         setProfileCookie(profile)
         debug(`${BikeTagDefaults.store}::profile`, profile)
+      } else if (!profile) {
+        setProfileCookie()
+        this.profile = getProfileFromCookie()
+        debug(`${BikeTagDefaults.store}::profile`, this.profile)
       }
 
       return this.profile

@@ -30,7 +30,6 @@ const diagnostics = load('src/common/submission-diagnostics.ts')
 const loadRecovery = (dependencies = {}) =>
   load('src/common/upload-recovery.ts', {
     './submission-diagnostics': diagnostics,
-    './player-client': load('src/common/player-client.ts', dependencies),
     ...dependencies,
   })
 const { uploadWithRecovery, UPLOAD_POLICY } = loadRecovery()
@@ -621,4 +620,50 @@ test('Imgur and completed queue submissions keep the existing client path', asyn
   await queueTagWithUploadRecovery(client, filePayload)
   await queueTagWithUploadRecovery(client, completePayload)
   assert.deepEqual(calls, [[filePayload], [completePayload]])
+})
+
+test('24-hour credentials distinguish guest devices from verified Auth0 accounts', async (t) => {
+  const { createHash } = require('node:crypto')
+  const { jwtVerify } = require('jose')
+  const env = process.env
+  process.env = { ...env, HOST_KEY: 'test', A_DOMAIN: 'accounts.example.test' }
+  t.after(() => {
+    process.env = env
+  })
+  const authorize = load('functions/authorize.mts', {
+    './common': {
+      acceptCorsHeaders: () => ({}),
+      getPayloadOpts: (r) => r.json(),
+      log() {},
+      HttpStatusCode: { Ok: 200 },
+    },
+  }).default
+  const issue = (p_id, authorization) =>
+    authorize(
+      new Request('https://demo.example.test/api/authorize', {
+        method: 'POST',
+        headers: { host: 'demo.example.test', ...(authorization && { authorization }) },
+        body: JSON.stringify({
+          p_id,
+          client_id: 'example.test',
+          grant_type: 'biketag_origin_assertion',
+          client_assertion: createHash('sha256').update('example.testtest').digest('hex'),
+        }),
+      }),
+    )
+  const claims = async (response) =>
+    (await jwtVerify(await response.text(), createHash('sha256').update('test').digest())).payload
+  const account = 'google-oauth2|rider'
+  const userinfo = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://accounts.example.test/userinfo')
+    assert.equal(options.headers.authorization, 'Bearer access')
+    return Response.json({ sub: account })
+  })
+  const guest = await claims(await issue('00000000-1111-4222-b333-444444444444'))
+  assert.equal(guest.sub, undefined)
+  assert.equal(guest.exp - guest.iat, 86400)
+  assert.equal((await issue(account)).status, 401)
+  assert.equal(userinfo.mock.callCount(), 0)
+  assert.equal((await issue('other', 'Bearer access')).status, 403)
+  assert.equal((await claims(await issue(account, 'Bearer access'))).sub, account)
 })

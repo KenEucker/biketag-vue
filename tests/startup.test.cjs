@@ -86,11 +86,11 @@ test('client API uses the current deployment while preserving development functi
     global.window = { location: new URL(origin) }
     let options
     const { initBikeTagStore } = load('src/store/index.ts', {
-      '../common/player-client': { PlayerClient: class {
+      biketag: class {
         constructor(config) {
           options = config
         }
-      }},
+      },
       pinia: { defineStore: () => ({}) },
       '../common/submission-diagnostics': {},
       '../common/upload-recovery': {},
@@ -124,7 +124,7 @@ function createGameStore(t) {
   global.localStorage = { getItem: () => null }
   const fixture = { response: { success: false }, requests: [], contexts: [], tagRequests: [], tagsResponse: [] }
   const { initBikeTagStore, useBikeTagStore } = load('src/store/index.ts', {
-    '../common/player-client': { PlayerClient: class {
+    biketag: class {
       async getGame(...args) {
         fixture.requests.push(args)
         return fixture.response
@@ -137,7 +137,7 @@ function createGameStore(t) {
         fixture.tagRequests.push(args)
         return fixture.tagsResponse
       }
-    }},
+    },
     pinia: { defineStore: (_id, options) => options },
     '../common/submission-diagnostics': {},
     '../common/upload-recovery': {},
