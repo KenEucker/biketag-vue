@@ -101,6 +101,7 @@ test('browser uploads send the original GIF bytes and MIME type to the signed UR
   const client = new BikeTagClient({
     game: 'test',
     host: 'https://example.test/api',
+    clientPlayerId: 'test',
     aws: { region: 'nyc3', accessKeyId: 'test', secretAccessKey: 'test' },
     cached: false,
   })

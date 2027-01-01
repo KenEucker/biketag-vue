@@ -1,5 +1,6 @@
 import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
-import BikeTagClient from 'biketag'
+import type BikeTagClient from 'biketag'
+import { PlayerClient } from './player-client'
 import { summarizeSubmissionError, type SubmissionStageRecorder } from './submission-diagnostics'
 
 export const UPLOAD_POLICY = {
@@ -226,7 +227,7 @@ export async function uploadWithRecovery(
 }
 
 /** Isolate adapters and listeners from the store's shared client and other requests. */
-class QueuedUploadClient extends BikeTagClient {
+class QueuedUploadClient extends PlayerClient {
   /** Scope signing diagnostics and recoverable queue PUTs to one submission. */
   constructor(
     configuration: ConstructorParameters<typeof BikeTagClient>[0],

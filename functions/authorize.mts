@@ -8,13 +8,16 @@ const getJwtSecretKey = () =>
     .update(process.env.HOST_KEY || '')
     .digest()
 
+// Guest IDs identify a device for gameplay. They cannot establish an account role.
+const guestId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+
 const stripFirstSubdomain = (host: string) => {
   const parts = host.split('.')
   return parts.length > 2 ? parts.slice(1).join('.') : host
 }
 
 export default async (req: Request) => {
-  const headers = acceptCorsHeaders()
+  const headers = acceptCorsHeaders('*', 'Content-Type, Authorization')
 
   log('[token] Incoming request', { method: req.method, url: req.url })
 
@@ -67,12 +70,39 @@ export default async (req: Request) => {
         log('[token] Valid client assertion', { clientId })
 
         try {
+          if (!process.env.HOST_KEY) throw new Error('Missing JWT signing key')
           const jwtKey = getJwtSecretKey()
+          let subject: string | undefined
+          if (playerId !== undefined) {
+            if (typeof playerId !== 'string' || !playerId.trim()) {
+              return new Response('Invalid player ID', { headers, status: 400 })
+            }
+            if (!guestId.test(playerId)) {
+              const authorization = req.headers.get('authorization')
+              if (!authorization?.startsWith('Bearer ') || !process.env.A_DOMAIN) {
+                return new Response('Player login required', { headers, status: 401 })
+              }
+              const user = await fetch(`https://${process.env.A_DOMAIN}/userinfo`, {
+                headers: { authorization },
+                redirect: 'error',
+                signal: AbortSignal.timeout(5000),
+              })
+              if (!user.ok) return new Response('Player login failed', { headers, status: 401 })
+              subject = (await user.json()).sub
+              if (subject !== playerId) {
+                return new Response('Player id does not match', { headers, status: 403 })
+              }
+            }
+          }
 
-          const jwt = await new SignJWT({ client_id: clientId, p_id: playerId })
+          const jwt = await new SignJWT({
+            client_id: clientId,
+            p_id: subject ?? playerId,
+            sub: subject,
+          })
             .setProtectedHeader({ alg: 'HS256' })
             .setIssuedAt()
-            .setExpirationTime('3h')
+            .setExpirationTime('24h')
             .sign(jwtKey)
 
           log('[token] JWT issued', { clientId, playerId })

@@ -1,4 +1,5 @@
 import BikeTagClient from 'biketag'
+import { PlayerClient } from '../common/player-client'
 import { Achievement, Game, Player, Tag } from 'biketag/dist/common/schema'
 import { defineStore } from 'pinia'
 import { queueTagWithUploadRecovery } from '../common/upload-recovery'
@@ -71,7 +72,7 @@ export const initBikeTagStore = () => {
     })
 
     /// TODO: create a helper for the instantiation of the biketag client (use singleton?)
-    client = new BikeTagClient(biketagClientOpts)
+    client = new PlayerClient(biketagClientOpts)
   }
 }
 
@@ -179,6 +180,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
           this.auth0Token = token || this.auth0Token || profile.token || ''
         }
 
+        const requestedToken = this.auth0Token
         const response = await client
           .plainRequest({
             method: 'GET',
@@ -191,22 +193,22 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
             console.error('error fetching profile', e)
             return e
           })
+        if (requestedToken !== this.auth0Token) return this.profile
         if (response.status == 200) {
-          if (typeof response.data === 'string') {
-            const biketagProfile = JSON.parse(response.data)
-            return this.SET_PROFILE(biketagProfile)
-          } else if (typeof response.data === 'object') {
-            return this.SET_PROFILE(response.data)
-          }
-          await this.fetchCredentials(true)
+          const data = typeof response.data === 'string' ? JSON.parse(response.data) : response.data
+          const active = this.SET_PROFILE(data)
+          await this.fetchCredentials()
+          return active
         } else if (response.status === 400) {
           return { error: response.data.error }
         }
       } else if (token?.length) {
         this.auth0Token = token
+        await this.fetchCredentials()
         return this.profile
       }
 
+      if (!profile) this.auth0Token = ''
       return this.SET_PROFILE(profile)
     },
     async setGame(newGameName?: string) {
@@ -256,18 +258,24 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
     },
     async fetchCredentials(fetchNewCredentials = false) {
-      if (!this.credentialsFetched || fetchNewCredentials) {
+      const player = this.profile?.sub
+      if (!player || (player.includes('|') && !this.auth0Token)) return false
+      if (
+        !this.credentialsFetched ||
+        fetchNewCredentials ||
+        client.config().biketag?.clientPlayerId !== player
+      ) {
         try {
-          const biketagConf = await client.fetchCredentials(`player-id ${this.profile.sub}`)
-          if (biketagConf?.biketag?.clientToken) {
-            this.token = setTokenInCookie(biketagConf.biketag.clientToken)
-            debug(`${BikeTagDefaults.store}::credentials`, 'token set')
-          }
+          const biketagConf = await client.fetchCredentials(`player-id ${player}`)
+          if (player !== this.profile?.sub || !biketagConf?.biketag?.clientToken) return false
+          this.credentialsFetched = true
+          this.token = setTokenInCookie(biketagConf.biketag.clientToken)
         } catch (e: any) {
-          console.error('error fetching credentials', e)
+          debug(BikeTagDefaults.store, e?.message ?? 'Credential refresh failed', 'warn')
+          return false
         }
-        this.credentialsFetched = true
       }
+      return true
     },
     async FetchAllData(
       opts: {
@@ -1554,6 +1562,8 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         'info',
       )
       if (d.foundImage && !d.foundImageUrl) {
+        if (!(await this.fetchCredentials()))
+          throw new Error('Could not establish player credentials')
         d.playerId = this.profile.sub
 
         await observeSubmissionStage(
@@ -1606,6 +1616,8 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     },
     async addMysteryTag(d: any, record?: SubmissionStageRecorder) {
       if (d.mysteryImage && !d.mysteryImageUrl) {
+        if (!(await this.fetchCredentials()))
+          throw new Error('Could not establish player credentials')
         d.playerId = this.profile.sub
 
         await observeSubmissionStage(
@@ -1738,17 +1750,30 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
 
     SET_PROFILE(profile?: any) {
       const oldState = this.profile
+      if (!profile || profile.sub !== oldState?.sub) {
+        this.credentialsFetched = false
+        this.token = setTokenInCookie('')
+        const config = client.config()
+        client.config(
+          { biketag: { ...config.biketag, clientToken: undefined, clientPlayerId: undefined } },
+          true,
+        )
+      }
 
-      if (profile) {
-        profile = { ...profile }
-        if (isGlobalAdminEmail(profile.email)) {
-          profile.isBikeTagAdmin = true
-          profile.isBikeTagAmbassador = true
-        }
+      if (!profile) {
+        setProfileCookie()
+        this.profile = getProfileFromCookie()
+        return this.profile
+      }
+      profile = { ...profile }
+      if (isGlobalAdminEmail(profile.email)) {
+        profile.isBikeTagAdmin = true
+        profile.isBikeTagAmbassador = true
       }
 
       if (
-        (profile && profile?.name !== oldState?.name) ||
+        profile.sub !== oldState?.sub ||
+        profile.name !== oldState?.name ||
         profile?.user_metadata?.name !== oldState?.user_metadata?.name ||
         profile?.isBikeTagAmbassador !== oldState?.isBikeTagAmbassador ||
         profile?.isBikeTagAdmin !== oldState?.isBikeTagAdmin
@@ -1756,10 +1781,6 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         this.profile = profile
         setProfileCookie(profile)
         debug(`${BikeTagDefaults.store}::profile`, profile)
-      } else if (!profile) {
-        setProfileCookie()
-        this.profile = getProfileFromCookie()
-        debug(`${BikeTagDefaults.store}::profile`, this.profile)
       }
 
       return this.profile

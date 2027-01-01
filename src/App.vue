@@ -28,7 +28,8 @@ import { useAuth0 } from '@auth0/auth0-vue'
 import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import ConfettiExplosion from 'vue-confetti-explosion'
 import { useRouter } from 'vue-router'
-import { debug, isAuthenticationEnabled } from './common'
+import { configurePlayerAuthorization } from './common/player-client'
+import { debug, getApiUrl, isAuthenticationEnabled } from './common'
 
 // componets
 import BikeTagMenu from '@/components/BikeTagMenu.vue'
@@ -44,6 +45,17 @@ const router = useRouter()
 const { t } = useI18n()
 const toast = inject('toast')
 const auth0 = isAuthenticationEnabled() ? useAuth0() : undefined
+
+if (auth0) {
+  configurePlayerAuthorization(
+    new URL(getApiUrl('authorize'), window.location.origin).href,
+    async (player) => {
+      if (auth0.isAuthenticated.value && auth0.user.value?.sub === player) {
+        return auth0.getAccessTokenSilently()
+      }
+    },
+  )
+}
 
 // computed
 const isLogout = computed(() => router.currentRoute.value.name === 'Logout')
@@ -102,6 +114,8 @@ onMounted(async () => {
       async ([loading, isAuth]) => {
         if (!loading && isAuth) {
           await checkAuth()
+        } else if (!loading && store.getProfile?.sub?.includes('|')) {
+          await store.setProfile()
         }
       },
       { immediate: true },
