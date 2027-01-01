@@ -258,20 +258,25 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     async fetchCredentials(fetchNewCredentials = false) {
       const player = this.profile?.sub
       if (!player) return false
-      const samePlayer = client.config().biketag?.clientPlayerId === player
-      if (!this.credentialsFetched || fetchNewCredentials || !samePlayer) {
-        this.credentialsFetched = false
-        try {
-          const biketagConf = await client.fetchCredentials(`player-id ${player}`)
-          if (!biketagConf?.biketag?.clientToken || this.profile?.sub !== player) return false
-          this.token = setTokenInCookie(biketagConf.biketag.clientToken)
-          this.credentialsFetched = true
-        } catch (e: any) {
-          console.error('error fetching credentials', e)
-          return false
-        }
+      // Let the SDK check the cached token's player and expiry, including on first load.
+      const cached = client.config({ biketag: { clientPlayerId: player } }).biketag?.clientToken
+      this.credentialsFetched = false
+      try {
+        const credentials = await client
+          .fetchCredentials(!fetchNewCredentials && cached ? cached : `player-id ${player}`)
+          .catch((error) => {
+            if (!fetchNewCredentials || !cached || this.profile?.sub !== player) throw error
+            return client.fetchCredentials(cached)
+          })
+        const token = credentials?.biketag?.clientToken
+        if (!token || this.profile?.sub !== player) return false
+        if (token !== cached) this.token = setTokenInCookie(token)
+        this.credentialsFetched = true
+        return true
+      } catch (e: any) {
+        console.error('error fetching credentials', e)
+        return false
       }
-      return true
     },
     async FetchAllData(
       opts: {
