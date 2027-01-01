@@ -46,8 +46,8 @@ const toast = inject('toast')
 const auth0 = isAuthenticationEnabled() ? useAuth0() : undefined
 
 if (auth0) {
-  store.getPlayerAccessToken = async () => {
-    if (auth0.isAuthenticated.value && auth0.user.value?.sub === store.getProfile?.sub)
+  store.getPlayerAccessToken = async (player) => {
+    if (auth0.isAuthenticated.value && auth0.user.value?.sub === player)
       return auth0.getAccessTokenSilently()
   }
 }

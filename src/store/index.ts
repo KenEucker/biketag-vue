@@ -1,5 +1,4 @@
 import BikeTagClient from 'biketag'
-import { decodeJwt } from 'jose'
 import { Achievement, Game, Player, Tag } from 'biketag/dist/common/schema'
 import { defineStore } from 'pinia'
 import { queueTagWithUploadRecovery } from '../common/upload-recovery'
@@ -31,7 +30,6 @@ import {
   getTokenFromCookie,
   isGlobalAdminEmail,
   isScreeningEnabled,
-  resolveBikeTagJwtToken,
   setProfileCookie,
   setRegionPolygonInCookie,
   summarizeTagGps,
@@ -61,7 +59,7 @@ export const initBikeTagStore = () => {
       verbose: getQueryParam(window, 'debug_a') === 'true' || BikeTagEnv.DEBUG_FE === 'true',
       host: new URL(getApiUrl(), window.location.origin).href,
       clientToken: getTokenFromCookie(),
-      // game: gameName,
+      getPlayerAccessToken: async (id: string) => useBikeTagStore().getPlayerAccessToken?.(id),
       ...getBikeTagClientOpts(window),
     }
 
@@ -261,36 +259,15 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       const player = this.profile?.sub
       if (!player) return false
       try {
-        const current = client.config().biketag
-        if (!fetchNewCredentials && current?.clientPlayerId === player && current.clientToken) {
-          const { p_id, exp } = decodeJwt(current.clientToken)
-          if (p_id === player && exp && exp > Date.now() / 1000 + 60) return true
-        }
-
-        let token: string | undefined
-        if (player.includes('|')) {
-          const accessToken = await this.getPlayerAccessToken?.()
-          if (!accessToken) return false
-          const { data } = await client.plainRequest({
-            method: 'POST',
-            url: getApiUrl('authorize'),
-            headers: { authorization: `Bearer ${accessToken}` },
-            data: {
-              p_id: player,
-              client_id: window.location.hostname.replace(/^[^.]+\.(?=[^.]+\.)/, ''),
-              client_assertion: BikeTagEnv.B_KEY,
-              grant_type: 'biketag_origin_assertion',
-            },
-          })
-          if (player !== this.profile?.sub || decodeJwt(data).p_id !== player) return false
-          token = data
-          client.config({ biketag: { clientPlayerId: player, clientToken: token } })
-        } else {
-          const credentials = await client.fetchCredentials(`player-id ${player}`)
-          token = credentials.biketag?.clientToken
-        }
+        const { clientPlayerId, clientToken } = client.config().biketag
+        const authorization =
+          !fetchNewCredentials && clientPlayerId === player && clientToken
+            ? clientToken
+            : `player-id ${player}`
+        const credentials = await client.fetchCredentials(authorization)
+        const token = credentials.biketag?.clientToken
         if (!token || player !== this.profile?.sub) return false
-        this.token = setTokenInCookie(token)
+        if (token !== this.token) this.token = setTokenInCookie(token)
         return true
       } catch (e: any) {
         debug(BikeTagDefaults.store, e?.message ?? 'Credential refresh failed', 'warn')
@@ -1359,19 +1336,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
     },
     async ensureScreeningAuth(): Promise<string | undefined> {
-      let token = resolveBikeTagJwtToken(this.token)
-
-      if (!token?.length && this.profile?.sub) {
-        await this.fetchCredentials(true)
-        token = resolveBikeTagJwtToken(this.token)
-      }
-
-      if (token?.length) {
-        this.token = token
-        client.config({ biketag: { clientToken: token } } as any, false, true)
-      }
-
-      return token
+      return (await this.fetchCredentials()) ? this.token : undefined
     },
     async applyPlayerRejectedUploadState(rejected: PlayerRejectedUpload) {
       await this.fetchQueuedTags(false)
@@ -1772,14 +1737,9 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       const oldState = this.profile
       if (!profile || profile.sub !== oldState?.sub) {
         this.token = setTokenInCookie('')
+        const biketag = client.config().biketag
         client.config(
-          {
-            biketag: {
-              ...client.config().biketag,
-              clientPlayerId: undefined,
-              clientToken: undefined,
-            },
-          },
+          { biketag: { ...biketag, clientPlayerId: undefined, clientToken: undefined } },
           true,
         )
       }

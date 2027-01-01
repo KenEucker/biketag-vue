@@ -97,7 +97,7 @@ export interface BikeTagStoreState {
   profile: BikeTagProfile
   formStep: number
   playerTag: Tag
-  getPlayerAccessToken?: () => Promise<string | undefined>
+  getPlayerAccessToken?: (player: string) => Promise<string | undefined>
   mostRecentlyViewedTagnumber: BiketagQueueFormSteps
   regionPolygon: any
   token?: string
