@@ -256,18 +256,22 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
     },
     async fetchCredentials(fetchNewCredentials = false) {
-      if (!this.credentialsFetched || fetchNewCredentials) {
+      const player = this.profile?.sub
+      if (!player) return false
+      const samePlayer = client.config().biketag?.clientPlayerId === player
+      if (!this.credentialsFetched || fetchNewCredentials || !samePlayer) {
+        this.credentialsFetched = false
         try {
-          const biketagConf = await client.fetchCredentials(`player-id ${this.profile.sub}`)
-          if (biketagConf?.biketag?.clientToken) {
-            this.token = setTokenInCookie(biketagConf.biketag.clientToken)
-            debug(`${BikeTagDefaults.store}::credentials`, 'token set')
-          }
+          const biketagConf = await client.fetchCredentials(`player-id ${player}`)
+          if (!biketagConf?.biketag?.clientToken || this.profile?.sub !== player) return false
+          this.token = setTokenInCookie(biketagConf.biketag.clientToken)
+          this.credentialsFetched = true
         } catch (e: any) {
           console.error('error fetching credentials', e)
+          return false
         }
-        this.credentialsFetched = true
       }
+      return true
     },
     async FetchAllData(
       opts: {
@@ -1554,6 +1558,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         'info',
       )
       if (d.foundImage && !d.foundImageUrl) {
+        if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
         d.playerId = this.profile.sub
 
         await observeSubmissionStage(
@@ -1606,6 +1611,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     },
     async addMysteryTag(d: any, record?: SubmissionStageRecorder) {
       if (d.mysteryImage && !d.mysteryImageUrl) {
+        if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
         d.playerId = this.profile.sub
 
         await observeSubmissionStage(
@@ -1748,7 +1754,7 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       }
 
       if (
-        (profile && profile?.name !== oldState?.name) ||
+        (profile && (profile.sub !== oldState?.sub || profile.name !== oldState?.name)) ||
         profile?.user_metadata?.name !== oldState?.user_metadata?.name ||
         profile?.isBikeTagAmbassador !== oldState?.isBikeTagAmbassador ||
         profile?.isBikeTagAdmin !== oldState?.isBikeTagAdmin

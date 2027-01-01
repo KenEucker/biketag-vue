@@ -56,7 +56,11 @@ export default async (req: Request) => {
       log('[fetch-signed-url] Parsed request body', { key, game, p_id, contentType })
 
       if (key && game && contentType) {
-        const playerValid = authProfile.type === 'jwt' && p_id === authProfile.profile.p_id
+        const playerValid =
+          authProfile.type === 'jwt' &&
+          typeof p_id === 'string' &&
+          !!p_id.trim() &&
+          p_id === authProfile.profile.p_id
         const ambassadorValid = profile?.isBikeTagAmbassador
 
         if (playerValid || ambassadorValid) {
