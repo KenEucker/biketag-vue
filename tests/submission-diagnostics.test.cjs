@@ -532,3 +532,32 @@ test('Netlify deploy-time form declares every field carried by submission diagno
   for (const field of Object.keys(reports[0]))
     assert.ok(declared.includes(field), `Undeclared Netlify field: ${field}`)
 })
+
+test('upload credentials use SDK expiry and player checks even on first load', async (t) => {
+  const { BikeTagClient } = require('biketag')
+  const source = fs.readFileSync('src/store/index.ts', 'utf8')
+  const action = source.slice(source.indexOf('async fetchCredentials('), source.indexOf('async FetchAllData('))
+  const actions = compile(
+    `module.exports = (client, setTokenInCookie) => ({ ${action} })`,
+    filename,
+  )
+  const now = Math.floor(Date.now() / 1000)
+  const token = (p_id, exp = now + 600) =>
+    `e30.${Buffer.from(JSON.stringify({ p_id, exp })).toString('base64url')}.sig`
+  const valid = token('rider')
+  for (const cached of [valid, undefined, token('other'), token('rider', now - 1), token(undefined)]) {
+    const client = new BikeTagClient({ game: 'demo', clientKey: 'key', clientToken: cached })
+    const renew = t.mock.method(client, 'plainRequest', async ({ data }) => {
+      assert.equal(data.p_id, 'rider')
+      return { data: valid }
+    })
+    const { fetchCredentials } = actions(client, (token) => token)
+    const store = { profile: { sub: 'rider' }, credentialsFetched: cached !== valid }
+    assert.equal(await fetchCredentials.call(store), true)
+    assert.equal(renew.mock.callCount(), cached === valid ? 0 : 1)
+    assert.equal(client.config().biketag.clientToken, valid)
+    renew.mock.mockImplementation(async () => { throw new Error('offline') })
+    assert.equal(await fetchCredentials.call(store, true), true)
+    assert.equal(renew.mock.callCount(), cached === valid ? 1 : 2)
+  }
+})

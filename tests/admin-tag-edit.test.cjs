@@ -20,9 +20,9 @@ function load(file, dependencies = {}) {
   return loaded.exports
 }
 const edits = load('src/common/admin-tag-edits.ts')
-const previous = { tagnumber: 20, foundPlayer: 'Alex' }
+const previous = { tagnumber: 20, foundPlayer: 'aLEX' }
 const tag = { tagnumber: 21, mysteryPlayer: 'Alex', foundPlayer: 'Sam', hint: 'Bridge' }
-const next = { tagnumber: 22, mysteryPlayer: 'Sam' }
+const next = { tagnumber: 22, mysteryPlayer: 'SAM' }
 
 test('matching adjacent credits follow name corrections in either direction', () => {
   assert.deepEqual(
@@ -32,9 +32,9 @@ test('matching adjacent credits follow name corrections in either direction', ()
       hint: 'River',
     }),
     [
-      { tagnumber: 21, changes: { mysteryPlayer: 'Alex R', foundPlayer: 'Sam T', hint: 'River' } },
       { tagnumber: 20, changes: { foundPlayer: 'Alex R' } },
       { tagnumber: 22, changes: { mysteryPlayer: 'Sam T' } },
+      { tagnumber: 21, changes: { mysteryPlayer: 'Alex R', foundPlayer: 'Sam T', hint: 'River' } },
     ],
   )
 })
@@ -49,8 +49,19 @@ test('different or missing adjacent credits are left alone', () => {
   assert.deepEqual(edits.planAdminTagEdits(tag, previous, next, { hint: 'Bridge' }), [])
 })
 
-function harness({ admin = true, failure = 0 } = {}) {
+function harness({ admin = true, failure = 0, onWrite } = {}) {
   const calls = []
+  const selected = { ...tag }
+  const locks = new Set()
+  const store = {
+    async set(key, value, { onlyIfNew }) {
+      assert.equal(onlyIfNew, true)
+      if (locks.has(key)) return { modified: false }
+      locks.add(key)
+      return { modified: true }
+    },
+    async delete(key) { locks.delete(key) },
+  }
   class Client {
     async game() {
       return { name: 'Milwaukee', awsRegion: 'sfo3' }
@@ -60,15 +71,22 @@ function harness({ admin = true, failure = 0 } = {}) {
       return { success: true, data: { tagnumber: 22 } }
     }
     async getTags() {
-      return { success: true, data: [previous, tag, next] }
+      return { success: true, data: [previous, selected, next] }
     }
     async updateTag(payload, options) {
       calls.push({ payload, options })
+      await onWrite?.()
+      if (calls.length !== failure && payload.tagnumber === selected.tagnumber)
+        Object.assign(selected, payload)
       return { success: calls.length !== failure, error: 'storage failure' }
     }
   }
   const handler = load('functions/admin-tag-edit.mts', {
     biketag: { BikeTagClient: Client },
+    './common/round-publication': load('functions/common/round-publication.ts', {
+      '@netlify/blobs': { getStore: () => store },
+      './constants': { HttpStatusCode: { Conflict: 409 } },
+    }),
     './common': {
       acceptCorsHeaders: () => ({}),
       getProfileAuthorization: async () => ({ admin }),
@@ -91,7 +109,7 @@ function harness({ admin = true, failure = 0 } = {}) {
         body: JSON.stringify(body),
       }),
     )
-  return { calls, request, snapshot }
+  return { calls, request, snapshot, selected }
 }
 test('only global admins can load or save', async () => {
   const flow = harness({ admin: false })
@@ -114,24 +132,46 @@ test('saves via SDK metadataOnly updates and rejects stale or unknown fields', a
   assert.deepEqual(
     flow.calls.map(({ payload }) => payload),
     [
-      { game: 'milwaukee', tagnumber: 21, metadataOnly: true, mysteryPlayer: 'Alex R' },
       { game: 'milwaukee', tagnumber: 20, metadataOnly: true, foundPlayer: 'Alex R' },
+      { game: 'milwaukee', tagnumber: 21, metadataOnly: true, mysteryPlayer: 'Alex R' },
     ],
   )
   assert.ok(
     flow.calls.every(({ options }) => options.source === 'aws' && options.folder === 'main'),
   )
 })
+test('overlapping saves cannot both write from the same snapshot', async () => {
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const flow = harness({
+    onWrite: () => {
+      started.resolve()
+      return release.promise
+    },
+  })
+  const body = { action: 'save', tagnumber: 21, changes: { hint: 'River' }, snapshot: flow.snapshot }
+  const first = flow.request(body)
+  await started.promise
+  const second = await flow.request(body)
+  release.resolve()
+  assert.equal(second.status, 409)
+  assert.equal((await first).status, 200)
+  assert.equal((await flow.request(body)).status, 409)
+  assert.equal(flow.calls.length, 1)
+})
+
 test('partial failures identify completed updates', async () => {
   const flow = harness({ failure: 2 })
   const response = await flow.request({
     action: 'save',
     tagnumber: 21,
-    changes: { mysteryPlayer: 'Alex R' },
+    changes: { mysteryPlayer: 'Alex R', foundPlayer: 'Sam T' },
     snapshot: flow.snapshot,
   })
   assert.equal(response.status, 502)
-  assert.deepEqual((await response.json()).completed, [21])
+  assert.deepEqual((await response.json()).completed, [20])
+  assert.deepEqual(flow.calls.map(({ payload }) => payload.tagnumber), [20, 22])
+  assert.deepEqual(flow.selected, tag)
 })
 
 test('player corrections trim only outer whitespace on both linked records', () => {
@@ -143,15 +183,15 @@ test('player corrections trim only outer whitespace on both linked records', () 
       { mysteryPlayer: '  ECdubs \t', hint: ' keep spaces ' },
     ),
     [
-      { tagnumber: 21, changes: { mysteryPlayer: 'ECdubs', hint: ' keep spaces ' } },
       { tagnumber: 20, changes: { foundPlayer: 'ECdubs' } },
+      { tagnumber: 21, changes: { mysteryPlayer: 'ECdubs', hint: ' keep spaces ' } },
     ],
   )
   assert.deepEqual(
     edits.planAdminTagEdits(tag, previous, next, { foundPlayer: '  Sam T  ' }),
     [
-      { tagnumber: 21, changes: { foundPlayer: 'Sam T' } },
       { tagnumber: 22, changes: { mysteryPlayer: 'Sam T' } },
+      { tagnumber: 21, changes: { foundPlayer: 'Sam T' } },
     ],
   )
 })

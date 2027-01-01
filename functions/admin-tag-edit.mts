@@ -1,3 +1,4 @@
+import { RoundPublicationError, withRoundPublicationLock } from './common/round-publication'
 import { BikeTagClient, type Game, type Tag } from 'biketag'
 import {
   acceptCorsHeaders,
@@ -49,92 +50,100 @@ export default async function handler(req: Request) {
       cached: false,
       resize: false,
     }
-    const latest = await client.getTag({ game: slug }, options)
-    const lastNumber = (latest.data as Tag | null)?.tagnumber
-    if (!latest.success || !lastNumber) return respond({ error: 'Unable to load current tag' }, 502)
-    if (tagnumber > lastNumber) return respond({ error: `Tag #${tagnumber} not found` }, 404)
-    const numbers = [
-      tagnumber,
-      ...(tagnumber > 1 ? [tagnumber - 1] : []),
-      ...(tagnumber < lastNumber ? [tagnumber + 1] : []),
-    ]
-    const result = await client.getTags(
-      { game: slug, tagnumbers: numbers, folder: 'main', reindex: false },
-      options,
-    )
-    if (!result.success || !Array.isArray(result.data))
-      return respond({ error: 'Unable to load tags' }, 502)
-    const tags = result.data as Tag[]
-    const tag = tags.find((t) => t.tagnumber === tagnumber)
-    if (!tag) return respond({ error: `Tag #${tagnumber} not found` }, 404)
-    const previous = tags.find((t) => t.tagnumber === tagnumber - 1)
-    const next = tags.find((t) => t.tagnumber === tagnumber + 1)
-    if (action === 'load') return respond({ tag, previous, next })
-
-    const input = payload.changes
-    if (
-      !input ||
-      typeof input !== 'object' ||
-      Array.isArray(input) ||
-      Object.keys(input).some((key) => !adminEditableFields.includes(key as any))
-    )
-      return respond({ error: 'Invalid tag fields' }, 400)
-    for (const [field, value] of Object.entries(input)) {
-      if (field.endsWith('Time')) {
-        if (!Number.isSafeInteger(value) || (value as number) < 0)
-          return respond({ error: `${field} must be Unix seconds` }, 400)
-      } else if (field === 'gps') {
-        const gps = value as Tag['gps']
-        if (
-          !gps ||
-          !Number.isFinite(gps.lat) ||
-          Math.abs(gps.lat) > 90 ||
-          !Number.isFinite(gps.long) ||
-          Math.abs(gps.long) > 180 ||
-          (gps.alt !== undefined && !Number.isFinite(gps.alt))
-        )
-          return respond({ error: 'Invalid GPS coordinates' }, 400)
-      } else if (typeof value !== 'string') return respond({ error: `${field} must be text` }, 400)
-    }
-    // Reject stale edits, including changes to linked credits since the editor loaded.
-    const snapshot = payload.snapshot
-    if (
-      !snapshot ||
-      snapshot.tag !== tagEditFingerprint(tag) ||
-      snapshot.previous !== tagEditFingerprint(previous) ||
-      snapshot.next !== tagEditFingerprint(next)
-    )
-      return respond({ error: 'Tags changed since loading. Reload before saving.' }, 409)
-    const patches = planAdminTagEdits(tag, previous, next, input as AdminTagChanges)
-    const completed: number[] = []
-    for (const patch of patches) {
-      const update = await client.updateTag(
-        {
-          game: slug,
-          tagnumber: patch.tagnumber,
-          metadataOnly: true,
-          ...patch.changes,
-        } as any,
+    const edit = async () => {
+      const latest = await client.getTag({ game: slug }, options)
+      const lastNumber = (latest.data as Tag | null)?.tagnumber
+      if (!latest.success || !lastNumber)
+        return respond({ error: 'Unable to load current tag' }, 502)
+      if (tagnumber > lastNumber) return respond({ error: `Tag #${tagnumber} not found` }, 404)
+      const numbers = [
+        tagnumber,
+        ...(tagnumber > 1 ? [tagnumber - 1] : []),
+        ...(tagnumber < lastNumber ? [tagnumber + 1] : []),
+      ]
+      const result = await client.getTags(
+        { game: slug, tagnumbers: numbers, folder: 'main', reindex: false },
         options,
       )
-      if (!update.success) {
-        console.error('[admin-tag-edit] Update failed', {
-          tag: patch.tagnumber,
-          error: update.error,
-          completed,
-        })
-        return respond(
-          {
-            error: `Update failed for #${patch.tagnumber}: ${update.error || 'unknown error'}. Reload and verify affected tags.`,
-            completed,
-          },
-          502,
-        )
+      if (!result.success || !Array.isArray(result.data))
+        return respond({ error: 'Unable to load tags' }, 502)
+      const tags = result.data as Tag[]
+      const tag = tags.find((t) => t.tagnumber === tagnumber)
+      if (!tag) return respond({ error: `Tag #${tagnumber} not found` }, 404)
+      const previous = tags.find((t) => t.tagnumber === tagnumber - 1)
+      const next = tags.find((t) => t.tagnumber === tagnumber + 1)
+      if (action === 'load') return respond({ tag, previous, next })
+
+      const input = payload.changes
+      if (
+        !input ||
+        typeof input !== 'object' ||
+        Array.isArray(input) ||
+        Object.keys(input).some((key) => !adminEditableFields.includes(key as any))
+      )
+        return respond({ error: 'Invalid tag fields' }, 400)
+      for (const [field, value] of Object.entries(input)) {
+        if (field.endsWith('Time')) {
+          if (!Number.isSafeInteger(value) || (value as number) < 0)
+            return respond({ error: `${field} must be Unix seconds` }, 400)
+        } else if (field === 'gps') {
+          const gps = value as Tag['gps']
+          if (
+            !gps ||
+            !Number.isFinite(gps.lat) ||
+            Math.abs(gps.lat) > 90 ||
+            !Number.isFinite(gps.long) ||
+            Math.abs(gps.long) > 180 ||
+            (gps.alt !== undefined && !Number.isFinite(gps.alt))
+          )
+            return respond({ error: 'Invalid GPS coordinates' }, 400)
+        } else if (typeof value !== 'string')
+          return respond({ error: `${field} must be text` }, 400)
       }
-      completed.push(patch.tagnumber)
+      // Reject stale edits, including changes to linked credits since the editor loaded.
+      const snapshot = payload.snapshot
+      if (
+        !snapshot ||
+        snapshot.tag !== tagEditFingerprint(tag) ||
+        snapshot.previous !== tagEditFingerprint(previous) ||
+        snapshot.next !== tagEditFingerprint(next)
+      )
+        return respond({ error: 'Tags changed since loading. Reload before saving.' }, 409)
+      const patches = planAdminTagEdits(tag, previous, next, input as AdminTagChanges)
+      const completed: number[] = []
+      for (const patch of patches) {
+        const update = await client.updateTag(
+          {
+            game: slug,
+            tagnumber: patch.tagnumber,
+            metadataOnly: true,
+            ...patch.changes,
+          } as any,
+          options,
+        )
+        if (!update.success) {
+          console.error('[admin-tag-edit] Update failed', {
+            tag: patch.tagnumber,
+            error: update.error,
+            completed,
+          })
+          return respond(
+            {
+              error: `Update failed for #${patch.tagnumber}: ${update.error || 'unknown error'}. Reload and verify affected tags.`,
+              completed,
+            },
+            502,
+          )
+        }
+        completed.push(patch.tagnumber)
+      }
+      return respond({ completed })
     }
-    return respond({ completed })
+    // Adjacent edits share the main index. Hold the publication lock from read through write.
+    return action === 'save' ? await withRoundPublicationLock(slug, edit) : await edit()
   } catch (error) {
+    if (error instanceof RoundPublicationError)
+      return respond({ error: error.message }, error.status)
     console.error('[admin-tag-edit] Request failed', error)
     return respond({ error: 'Edit failed. Reload and verify the tag before retrying.' }, 500)
   }

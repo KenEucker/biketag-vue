@@ -45,14 +45,16 @@ export default async (req: Request) => {
     const updatePayload = await getPayloadOpts(req)
     const input = updatePayload.tag ?? updatePayload
     const metadataOnly = updatePayload.metadataOnly === true
-    // The editor uses metadata-only requests. General SDK updates can move
-    // images and bypass the current-round restriction, so reserve them for admins.
-    if (!metadataOnly && !requireGlobalAdmin(profile)) {
-      return new Response('Admin access required for general updates', {
-        status: HttpStatusCode.Unauthorized,
-        headers,
-      })
-    }
+    const admin = requireGlobalAdmin(profile)
+    const forbidden = (message: string) =>
+      new Response(message, { status: HttpStatusCode.Forbidden, headers })
+    if (
+      !admin &&
+      metadataOnly &&
+      (!profile.isBikeTagAmbassador || !profile.sub || profile.sub !== updatePayload.ambassadorId)
+    )
+      return forbidden('Ambassador access required for metadata edits')
+
     if (metadataOnly && (!Number.isSafeInteger(input.tagnumber) || input.tagnumber < 1)) {
       return new Response(JSON.stringify({ error: 'A valid tag number is required' }), {
         status: HttpStatusCode.BadRequest,
@@ -70,7 +72,7 @@ export default async (req: Request) => {
     })) as unknown as Game
     log('[update-tag] Retrieved game', { name: game.name, awsRegion: game.awsRegion })
 
-    if (!metadataOnly) {
+    if (admin && !metadataOnly) {
       // Preserve the existing defaults for general SDK/queue updates.
       updatePayload.imgur = updatePayload.imgur ?? {}
       updatePayload.imgur.hash = game.queuehash
@@ -92,14 +94,71 @@ export default async (req: Request) => {
       log('[update-tag] AWS config applied', { region: game.awsRegion })
     }
 
-    const ambassadorAndValid =
-      profile.isBikeTagAmbassador && profile.sub && profile.sub === updatePayload.ambassadorId
     let tagUpdate = input
     // General SDK requests retain their image URLs, folder, resize and other options.
     let updateOptions: { source: typeof imageSource; [key: string]: unknown } = {
       source: imageSource,
     }
-    let playerId = input.playerId
+    if (!admin && !metadataOnly) {
+      // Only the SDK's flat, completed queue submission is available to riders.
+      const playerId = profile.sub || profile.p_id
+      const slug = biketagOpts.game
+      if (
+        !slug ||
+        imageSource !== 'aws' ||
+        (input.game && input.game !== slug) ||
+        updatePayload.tag !== undefined ||
+        input.playerId !== playerId ||
+        (profile.p_id && profile.p_id !== playerId) ||
+        !Number.isSafeInteger(input.tagnumber) ||
+        input.tagnumber < 2 ||
+        !input.foundImageUrl ||
+        !input.mysteryImageUrl ||
+        input.foundImage ||
+        input.mysteryImage ||
+        input.indexOnlyFoundRepair ||
+        (input.folder !== undefined && input.folder !== 'queue') ||
+        (input.hash && input.hash !== game.queuehash)
+      )
+        return forbidden('Only completed submissions to your own queue are allowed')
+
+      const [latest, queue] = await Promise.all([
+        biketag.getTag({ game: slug }, { source: imageSource, cached: false }),
+        biketag.getQueue(
+          { game: slug, cached: false, reindex: false, resize: false },
+          { source: imageSource },
+        ),
+      ])
+      if (!latest.success || !latest.data || !queue.success || !Array.isArray(queue.data))
+        return new Response('Unable to verify queue', { status: 502, headers })
+
+      // The adapter replaces by number. Never update an ambiguous queue entry.
+      const matches = queue.data.filter((tag: Tag) => tag.tagnumber === input.tagnumber)
+      const [queued] = matches
+      if (
+        input.tagnumber !== (latest.data as Tag).tagnumber + 1 ||
+        matches.length !== 1 ||
+        queued.playerId !== playerId
+      )
+        return forbidden('No unique completed round for this player')
+
+      // Resizing can change the extension between upload and submission.
+      const prefix = `https://${slug}-biketag.${game.awsRegion}.cdn.digitaloceanspaces.com/queue/${slug}-tag-`
+      const imageKey = (url: unknown) =>
+        typeof url === 'string' ? url.replace(/\.(webp|jpe?g|png)$/i, '') : ''
+      for (const side of ['found', 'mystery'] as const) {
+        const field = `${side}ImageUrl` as const
+        const number = input.tagnumber - (side === 'found' ? 1 : 0)
+        const key = imageKey(queued[field])
+        if (!key.startsWith(`${prefix}${number}--${side}--`) || imageKey(input[field]) !== key)
+          return forbidden('Image does not match the queued round')
+      }
+      tagUpdate = { ...queued, game: slug, folder: 'queue' }
+      for (const field of ['discussionUrl', 'mentionUrl', 'shareUrl']) {
+        if (typeof input[field] === 'string') tagUpdate[field] = input[field]
+      }
+      updateOptions.folder = 'queue'
+    }
 
     if (metadataOnly) {
       updateOptions = {
@@ -111,15 +170,18 @@ export default async (req: Request) => {
       }
       // Historical edits are reserved for the global admin. An ambassador's
       // editor covers the current mystery and the previous tag's find.
-      if (!requireGlobalAdmin(profile)) {
+      if (!admin) {
         const latest = await biketag.getTag({ game: biketagOpts.game }, updateOptions)
         const currentNumber = (latest.data as Tag | null)?.tagnumber
         const otherFields = input.tagnumber === currentNumber ? foundEditFields : mysteryEditFields
-        if (!latest.success || !currentNumber ||
+        if (
+          !latest.success ||
+          !currentNumber ||
           (input.tagnumber !== currentNumber && input.tagnumber !== currentNumber - 1) ||
-          otherFields.some((field) => input[field] !== undefined)) {
+          otherFields.some((field) => input[field] !== undefined)
+        ) {
           return new Response(JSON.stringify({ error: 'Only the current round may be edited' }), {
-            status: HttpStatusCode.Unauthorized,
+            status: HttpStatusCode.Forbidden,
             headers,
           })
         }
@@ -147,13 +209,12 @@ export default async (req: Request) => {
           },
         )
       }
-      playerId = existing.playerId
       try {
         if (input.game && input.game !== biketagOpts.game) {
           throw new Error('Tag game does not match request game')
         }
         if (input.foundImage || input.mysteryImage) {
-          throw new Error('Image uploads are not supported when editing tag metadata')
+          return forbidden('Image uploads are not supported when editing tag metadata')
         }
         for (const field of ['foundImageUrl', 'mysteryImageUrl'] as const) {
           if (input[field] !== undefined && input[field] !== existing[field]) {
@@ -181,14 +242,6 @@ export default async (req: Request) => {
           headers,
         })
       }
-    }
-
-    const playerValid = profile.p_id && profile.p_id === playerId
-    if (!(ambassadorAndValid || playerValid)) {
-      return new Response('player not authorized to update', {
-        status: HttpStatusCode.Unauthorized,
-        headers,
-      })
     }
 
     log('[update-tag] Prepared update', {

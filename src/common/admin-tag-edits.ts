@@ -15,6 +15,11 @@ export type AdminTagChanges = Partial<Pick<Tag, (typeof adminEditableFields)[num
 // Preserve spaces within names while removing accidental whitespace at the edges.
 export const normalizePlayerName = (name: string) => name.trim()
 
+export const linkedCreditsMatch = (a?: string, b?: string) => {
+  const key = normalizePlayerName(a ?? '').toLowerCase()
+  return !!key && key === normalizePlayerName(b ?? '').toLowerCase()
+}
+
 /** Link only matching, nonempty credits. Independent historical credits remain untouched. */
 export function planAdminTagEdits(
   tag: Tag,
@@ -39,23 +44,21 @@ export function planAdminTagEdits(
       )
       .map((field) => [field, normalized[field]]),
   ) as AdminTagChanges
-  if (Object.keys(changed).length) add(tag.tagnumber, changed)
   if (
     changed.mysteryPlayer !== undefined &&
-    tag.mysteryPlayer?.trim() &&
-    previous?.foundPlayer != null &&
-    normalizePlayerName(previous.foundPlayer) === normalizePlayerName(tag.mysteryPlayer)
+    previous &&
+    linkedCreditsMatch(tag.mysteryPlayer, previous.foundPlayer)
   ) {
     add(previous.tagnumber, { foundPlayer: changed.mysteryPlayer })
   }
   if (
     changed.foundPlayer !== undefined &&
-    tag.foundPlayer?.trim() &&
-    next?.mysteryPlayer != null &&
-    normalizePlayerName(next.mysteryPlayer) === normalizePlayerName(tag.foundPlayer)
+    next &&
+    linkedCreditsMatch(tag.foundPlayer, next.mysteryPlayer)
   ) {
     add(next.tagnumber, { mysteryPlayer: changed.foundPlayer })
   }
+  if (Object.keys(changed).length) add(tag.tagnumber, changed)
   return Array.from(patches, ([tagnumber, changes]) => ({ tagnumber, changes }))
 }
 
