@@ -611,11 +611,23 @@ test('upload credentials use SDK expiry and player checks even on first load', a
   }
 })
 
-test('both dequeue actions use the authenticated BikeTag adapter even with AWS credentials', async (t) => {
+test('QueueFound closes its popover through the map model without removing DOM nodes', () => {
+  const source = fs.readFileSync('src/components/QueueFound.vue', 'utf8')
+  const submit = source.slice(
+    source.indexOf('const onSubmit ='),
+    source.indexOf('const setPlace ='),
+  )
+  assert.match(source, /<b-popover v-model="showMap"/)
+  assert.match(submit, /showMap\.value = false/)
+  assert.doesNotMatch(source, /document\.querySelector\(['"]\.popover['"]\)/)
+})
+
+test('both dequeue actions use the authenticated BikeTag adapter and refresh queue state', async (t) => {
   const { BikeTagClient } = require('biketag')
   const source = fs.readFileSync('src/store/index.ts', 'utf8')
   const actions = compile(
     `module.exports = (client, BikeTagClient, debug, BikeTagDefaults) => ({
+      ${source.slice(source.indexOf('async fetchQueuedTags('), source.indexOf('fetchPlayers(cached', source.indexOf('async fetchQueuedTags(')))}
       ${source.slice(source.indexOf('async dequeueFoundTag('), source.indexOf('async addFoundTag('))}
     })`,
     filename,
@@ -635,33 +647,78 @@ test('both dequeue actions use the authenticated BikeTag adapter even with AWS c
   const send = t.mock.method(client.awsClient, 'send', async () => {
     throw Error('Unexpected AWS deletion')
   })
+  const rider = {
+    playerId: 'rider',
+    tagnumber: 42,
+    foundPlayer: 'Rider',
+    mysteryPlayer: 'Rider',
+    foundImageUrl: 'found.webp',
+    mysteryImageUrl: 'mystery.webp',
+  }
+  const other = { playerId: 'other', foundImageUrl: 'other.webp' }
+  const foundOnly = BikeTagClient.getters.getOnlyFoundTagFromTagData(rider)
+  let queueData = [foundOnly, other]
   const requests = []
   client.fetcher.defaults.adapter = async (config) => {
     requests.push(config)
-    return { status: 200, data: [true], headers: {}, config }
+    return { status: 200, data: config.method === 'get' ? queueData : [true], headers: {}, config }
   }
-  t.mock.method(client, 'getQueue', async () => ({ success: true }))
-  const dequeue = actions(client, BikeTagClient, () => {}, { store: 'test' })
   const state = {
+    ...actions(client, BikeTagClient, () => {}, { store: 'test' }),
     profile: { sub: 'rider' },
-    playerTag: { playerId: 'rider', tagnumber: 42, foundPlayer: 'Rider', mysteryPlayer: 'Rider' },
+    currentBikeTag: { tagnumber: 41 },
+    playerTag: { ...rider },
+    tagsInRound: [rider, other],
     async fetchCredentials() {
       return true
     },
-    SET_QUEUED_TAG() {},
+    SET_QUEUED_TAG(tag = {}) {
+      this.playerTag = tag
+    },
+    SET_QUEUED_TAG_STATE() {},
+    SET_QUEUED_TAGS(tags) {
+      this.tagsInRound = tags
+      return tags
+    },
     RESET_FORM_STEP_TO_FOUND() {},
     RESET_FORM_STEP_TO_MYSTERY() {},
   }
-  for (const action of Object.values(dequeue)) assert.equal(await action.call(state), true)
+  assert.equal(await state.dequeueMysteryTag(), true)
+  assert.deepEqual(state.tagsInRound, [foundOnly, other])
+  assert.equal(state.playerTag.foundImageUrl, rider.foundImageUrl)
+  assert.equal(state.playerTag.mysteryImageUrl, '')
+  queueData = [other]
+  assert.equal(await state.dequeueFoundTag(), true)
+  assert.deepEqual(state.tagsInRound, [other])
+  assert.deepEqual(state.playerTag, {})
   assert.equal(send.mock.callCount(), 0)
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 4)
   for (const request of requests) {
-    assert.match(request.url, /\/delete$/)
-    assert.equal(request.method, 'post')
     assert.equal(request.headers.get('authorization'), `JWT ${clientToken}`)
+    const url = new URL(request.url)
+    if (request.method === 'post') {
+      assert.match(url.pathname, /\/delete$/)
+    } else {
+      assert.equal(request.method, 'get')
+      assert.match(url.pathname, /\/queue$/)
+      assert.equal(url.searchParams.get('reindex'), 'true')
+    }
   }
+  state.playerTag = { ...rider }
   state.fetchCredentials = async () => false
-  for (const action of Object.values(dequeue))
+  for (const action of [state.dequeueFoundTag, state.dequeueMysteryTag])
     assert.equal(await action.call(state), 'Could not establish player credentials')
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 4)
+
+  state.fetchCredentials = async () => true
+  queueData = [rider, other]
+  assert.equal(await state.dequeueMysteryTag(), 'Mystery submission is still in the queue')
+  assert.equal(await state.dequeueFoundTag(), 'Submission is still in the queue')
+  queueData = null
+  assert.equal(await state.dequeueFoundTag(), 'Tag deleted, but queue refresh failed')
+  assert.deepEqual(state.tagsInRound, [rider, other])
+  queueData = []
+  assert.equal(await state.dequeueFoundTag(), true)
+  assert.deepEqual(state.tagsInRound, [])
+  assert.deepEqual(state.playerTag, {})
 })

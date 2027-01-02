@@ -373,40 +373,19 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
       pendingTagsRequests.set(key, request)
       return request
     },
-    async fetchQueuedTags(cached = true) {
-      if (this.currentBikeTag?.tagnumber > 0) {
-        return client.queue(undefined, { cached }).then((d) => {
-          if ((d as Tag[])?.length > 0) {
-            const currentBikeTagQueue: Tag[] = d as Tag[]
-            // const currentBikeTagQueue: Tag[] = (d as Tag[]).filter(
-            //   (t) =>
-            //     t.tagnumber > this.currentBikeTag.tagnumber ||
-            //     (t.tagnumber === this.currentBikeTag.tagnumber && !t.mysteryImageUrl),
-            // )
+    async fetchQueuedTags(cached = true, reindex = false) {
+      if (!(this.currentBikeTag?.tagnumber > 0)) return false
 
-            /// Get the player queued tag by player id
-            const [playerQueuedTag] = currentBikeTagQueue.filter(
-              (t) => this.profile?.sub && t.playerId === this.profile.sub,
-            )
+      const { success, data } = await client.getQueue(
+        reindex ? { resize: true, reindex: true } : undefined,
+        reindex ? { source: 'biketag', cached: false } : { cached },
+      )
+      if (!success || !Array.isArray(data)) return false
 
-            if (playerQueuedTag) {
-              this.SET_QUEUED_TAG(playerQueuedTag)
-              this.SET_QUEUED_TAG_STATE(playerQueuedTag)
-            } else {
-              this.SET_QUEUED_TAG()
-              this.SET_QUEUED_TAG_STATE()
-            }
-
-            return this.SET_QUEUED_TAGS(currentBikeTagQueue)
-          } else {
-            this.SET_QUEUED_TAG()
-            this.SET_QUEUED_TAG_STATE()
-            return this.SET_QUEUED_TAGS([])
-          }
-        })
-      }
-
-      return false
+      const playerQueuedTag = data.find((t) => this.profile?.sub && t.playerId === this.profile.sub)
+      this.SET_QUEUED_TAG(playerQueuedTag)
+      this.SET_QUEUED_TAG_STATE(playerQueuedTag)
+      return this.SET_QUEUED_TAGS(data)
     },
     fetchPlayers(cached = true) {
       return client.players(undefined, { cached }).then(this.SET_PLAYERS)
@@ -1507,11 +1486,10 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         return client.deleteTag(queuedTag, { source: 'biketag' }).then(async (t) => {
           if (t.success) {
             debug(`${BikeTagDefaults.store}::dequeue-found-tag`, this.playerTag)
-            await client.getQueue(
-              { resize: true, reindex: true },
-              { source: 'biketag', cached: false },
-            )
-            this.SET_QUEUED_TAG()
+            if (!(await this.fetchQueuedTags(false, true)))
+              return 'Tag deleted, but queue refresh failed'
+            if (this.playerTag?.foundImageUrl || this.playerTag?.mysteryImageUrl)
+              return 'Submission is still in the queue'
             this.RESET_FORM_STEP_TO_FOUND()
 
             return true
@@ -1526,19 +1504,17 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     async dequeueMysteryTag() {
       if (this.profile?.sub && this.playerTag?.playerId === this.profile.sub) {
         if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
-        const queuedFoundTag: any = BikeTagClient.getters.getOnlyFoundTagFromTagData(this.playerTag)
         const queuedMysteryTag: any = BikeTagClient.getters.getOnlyMysteryTagFromTagData(
           this.playerTag,
         )
         return client.deleteTag(queuedMysteryTag, { source: 'biketag' }).then(async (t) => {
           if (t.success) {
             debug(`${BikeTagDefaults.store}::dequeue-mystery-tag`, 'mystery tag dequeued')
-            await client.getQueue(
-              { resize: true, reindex: true },
-              { source: 'biketag', cached: false },
-            )
-            this.SET_QUEUED_TAG(queuedFoundTag)
-            this.RESET_FORM_STEP_TO_MYSTERY()
+            if (!(await this.fetchQueuedTags(false, true)))
+              return 'Tag deleted, but queue refresh failed'
+            if (this.playerTag?.mysteryImageUrl) return 'Mystery submission is still in the queue'
+            if (this.playerTag?.foundImageUrl) this.RESET_FORM_STEP_TO_MYSTERY()
+            else this.RESET_FORM_STEP_TO_FOUND()
 
             return true
           } else {
