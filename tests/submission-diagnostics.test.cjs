@@ -627,7 +627,6 @@ test('both dequeue actions use the authenticated BikeTag adapter and refresh que
   const source = fs.readFileSync('src/store/index.ts', 'utf8')
   const actions = compile(
     `module.exports = (client, BikeTagClient, debug, BikeTagDefaults) => ({
-      ${source.slice(source.indexOf('async fetchQueuedTags('), source.indexOf('fetchPlayers(cached', source.indexOf('async fetchQueuedTags(')))}
       ${source.slice(source.indexOf('async dequeueFoundTag('), source.indexOf('async addFoundTag('))}
     })`,
     filename,
@@ -675,7 +674,6 @@ test('both dequeue actions use the authenticated BikeTag adapter and refresh que
     SET_QUEUED_TAG(tag = {}) {
       this.playerTag = tag
     },
-    SET_QUEUED_TAG_STATE() {},
     SET_QUEUED_TAGS(tags) {
       this.tagsInRound = tags
       return tags
