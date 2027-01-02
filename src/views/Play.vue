@@ -84,15 +84,29 @@
       <input type="hidden" name="ip" value="" />
       <input v-for="field in diagnosticFields" :key="field" type="hidden" :name="field" />
     </form>
-    <div v-if="!uploadInProgress" class="mb-5">
+    <div
+      v-if="!uploadInProgress || preservedImageStep === getFormStep"
+      v-show="!uploadInProgress"
+      class="mb-5"
+    >
       <div v-if="getFormStep === BiketagQueueFormSteps[BiketagQueueFormSteps.addFoundImage]">
-        <queue-found :tag="getPlayerTag" @submit="onQueueSubmit" />
+        <queue-found
+          :key="`${getGameName}-${getCurrentBikeTag?.tagnumber}`"
+          :tag="getPlayerTag"
+          @submit="onQueueSubmit"
+          @image-read-error="onImageReadError"
+        />
       </div>
       <div v-else-if="getFormStep === BiketagQueueFormSteps[BiketagQueueFormSteps.roundJoined]">
         <queue-joined :tag="getPlayerTag" />
       </div>
       <div v-else-if="getFormStep === BiketagQueueFormSteps[BiketagQueueFormSteps.addMysteryImage]">
-        <queue-mystery :tag="getPlayerTag" @submit="onQueueSubmit" />
+        <queue-mystery
+          :key="`${getGameName}-${getCurrentBikeTag?.tagnumber}`"
+          :tag="getPlayerTag"
+          @submit="onQueueSubmit"
+          @image-read-error="onImageReadError"
+        />
       </div>
       <div v-else-if="getFormStep === BiketagQueueFormSteps[BiketagQueueFormSteps.addNewBikeTag]">
         <queue-submit :tag="getPlayerTag" @submit="onQueueSubmit" />
@@ -162,6 +176,7 @@ const time = new Date()
 time.setSeconds(time.getSeconds() + 900) // 10 minutes timer
 const timer = ref(useTimer(time.getSeconds()))
 const uploadInProgress = ref(false)
+const preservedImageStep = ref(null)
 const queueError = ref(null)
 const diagnosticFields = [
   'playerName',
@@ -208,11 +223,7 @@ const isSubmittingData = () =>
     getFormStep.value === BiketagQueueFormSteps[BiketagQueueFormSteps.queuePosted] ||
     getFormStep.value === BiketagQueueFormSteps[BiketagQueueFormSteps.queuePostedShare]
   )
-async function onQueueSubmit(newTagSubmission) {
-  if (uploadInProgress.value) return
-  const { tag, formAction, formData, storeAction } = newTagSubmission
-  const storeActionIsPosting = storeAction === 'postNewBikeTag'
-  const isFoundTag = !!tag.foundImage
+function beginQueueAttempt(tag, storeAction) {
   const fields = getSubmissionContext({
     game: getGameName.value,
     action: storeAction,
@@ -234,12 +245,36 @@ async function onQueueSubmit(newTagSubmission) {
     (report) => sendNetlifyError(report.message, queueError.value, report),
     diagnosticStorage,
   )
+  return { attempt, fields }
+}
+
+function onImageReadError({ tag, storeAction, error }) {
+  const { attempt } = beginQueueAttempt(tag, storeAction)
+  void attempt.failed(error, 'image:read')
+  attempt.dispose()
+}
+
+async function onQueueSubmit(newTagSubmission) {
+  if (uploadInProgress.value) return
+  const { tag, formAction, formData, storeAction } = newTagSubmission
+  const storeActionIsPosting = storeAction === 'postNewBikeTag'
+  const isFoundTag = !!tag.foundImage
+  const { attempt, fields } = beginQueueAttempt(tag, storeAction)
   let phase = 'preflight'
   const record = (stage, details) => {
     if (details.event === 'started') phase = stage
+    // Signing succeeded; an error before the PUT starts is not a signing failure.
+    if (stage === 'image:sign-url' && details.event === 'completed') phase = 'image:prepare-upload'
     attempt.record(stage, details)
   }
   void attempt.started()
+  if (!storeActionIsPosting && (tag.foundImage || tag.mysteryImage)) {
+    preservedImageStep.value = getFormStep.value
+    attempt.record('image:read', {
+      event: 'ready',
+      size: (tag.foundImage || tag.mysteryImage).size,
+    })
+  }
   uploadInProgress.value = true
 
   try {
@@ -306,6 +341,8 @@ async function onQueueSubmit(newTagSubmission) {
     // The store can fill in the ID as part of preparing the upload.
     fields.playerId ||= tag.playerId || getPlayerId.value || ''
     if (success !== true) throw success || new Error('Submission did not complete')
+    // The image is queued. Clear the form before refreshing, even if the form step has not changed.
+    preservedImageStep.value = null
 
     debug(
       'gps::play::queue-submit-result',
@@ -365,6 +402,7 @@ async function onQueueSubmit(newTagSubmission) {
   } finally {
     attempt.dispose()
     uploadInProgress.value = false
+    preservedImageStep.value = null
   }
 }
 

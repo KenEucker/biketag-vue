@@ -18,7 +18,10 @@
         <h3 class="queue-title">{{ t('pages.round.found_title') }}</h3>
       </bike-tag-button>
     </div>
-    <div class="preview-container">
+    <div
+      class="preview-container"
+      :style="preview ? { backgroundImage: `url(${preview})` } : undefined"
+    >
       <template v-if="preview">
         <img class="img-bck" src="@/assets/images/transparent_img.png" alt="background" />
       </template>
@@ -56,7 +59,6 @@
         type="file"
         class="d-none"
         accept="image/*"
-        required
         @change="setImage"
       />
       <p class="queue-text">{{ t('pages.round.found_text') }}</p>
@@ -126,6 +128,7 @@
         <bike-tag-button
           variant="medium"
           type="submit"
+          :disabled="readingImage || !image"
           :text="t('pages.round.queue_found_tag')"
           @click="onSubmit"
         />
@@ -136,20 +139,14 @@
 
 <script setup name="QueueFoundTag">
 import Pin from '@/assets/images/pin.svg'
-import {
-  debug,
-  hasGpsCoordinates,
-  isAuthenticationEnabled,
-  summarizeTagGps,
-} from '@/common'
+import { debug, hasGpsCoordinates, isAuthenticationEnabled, summarizeTagGps } from '@/common'
 import { BikeTagEnv } from '@/common/constants'
 import { isPointInPolygon } from '@/common/geo'
-import { readImageMetadata } from '@/common/image-metadata'
+import { useQueueImage } from '@/common/queue-image'
 import { useBikeTagStore } from '@/store/index'
 import { useAuth0 } from '@auth0/auth0-vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-// import heic2any from 'heic2any';
 
 // components
 import BikeTagButton from '@/components/BikeTagButton.vue'
@@ -170,9 +167,8 @@ const props = defineProps({
 
 // data
 const pinIcon = Pin
-const emit = defineEmits(['submit'])
-const preview = ref(null)
-const image = ref(props.tag?.foundImage ?? '')
+const emit = defineEmits(['submit', 'image-read-error'])
+const { image, preview, readingImage, selectImage } = useQueueImage()
 const foundImageUrl = ref(null)
 const locationDisabled = ref(true)
 const center = ref(null)
@@ -205,10 +201,7 @@ const getCurrentBikeTag = computed(() => store.getCurrentBikeTag)
 const getGame = computed(() => store.getGame)
 const getGameBoundary = computed(() => {
   const gameBoundary = getGame.value?.boundary
-  return hasGpsCoordinates(
-    gameBoundary?.lat,
-    gameBoundary?.lng ?? gameBoundary?.long,
-  )
+  return hasGpsCoordinates(gameBoundary?.lat, gameBoundary?.lng ?? gameBoundary?.long)
     ? gameBoundary
     : regionCenter.value
 })
@@ -229,6 +222,7 @@ const sleep = (time) => new Promise((resolve) => setTimeout(resolve, time))
 const hideModal = () => (showModal.value = false)
 const onSubmit = async (e) => {
   e.preventDefault()
+  if (readingImage.value || uploadInProgress.value) return
   uploadInProgress.value = true
   const gameBoundary = getGameBoundary.value
   const gpsIsDefault =
@@ -408,105 +402,73 @@ const updateMarker = (e) => {
 }
 const round = (number) => Number(Math.round(number + 'e4') + 'e-4')
 const setImage = async (event) => {
-  // store.fetchCredentials()
   const input = event.target
-  if (input.files) {
+  const selected = input.files?.[0]
+  if (!selected) return
+  locationDisabled.value = true
+  location.value = ''
+  gps.value = { lat: null, lng: null }
+  center.value = null
+  isGpsDefault.value = true
+  confirmedNoGPS.value = false
+  confirmedBoundary.value = false
+  showMap.value = false
+  try {
+    const prepared = await selectImage(input, (results) => {
+      const createDate = results?.CreateDate ?? results?.DateTimeOriginal ?? Date.now()
+      debug('gps::queue-found::exif-parse', { hasExif: !!results, createDate }, 'info')
+      if (createDate < getCurrentBikeTag.value.mysteryTime) throw new Error('Timestamp Error')
+    })
+    if (!prepared) return
+    const results = prepared.metadata
+    const GPSData = results
+    let gpsSource = 'none'
+
+    if (hasGpsCoordinates(GPSData?.latitude, GPSData?.longitude)) {
+      gpsSource = 'exif'
+      gps.value = {
+        lat: round(GPSData.latitude),
+        lng: round(GPSData.longitude),
+      }
+      isGpsDefault.value = false
+      showMap.value = true
+      center.value = { ...gps.value }
+    } else if (hasGpsCoordinates(getGame.value?.boundary?.lat, getGame.value?.boundary?.lng)) {
+      gpsSource = 'game-boundary-default'
+      gps.value = {
+        lat: getGame.value?.boundary.lat,
+        lng: getGame.value?.boundary.lng,
+      }
+      isGpsDefault.value = true
+      center.value = { ...gps.value }
+    } else {
+      gpsSource = 'no-exif-no-boundary'
+      showMap.value = true
+      isGpsDefault.value = false
+    }
+    debug(
+      'gps::queue-found::exif-gps',
+      {
+        gpsSource,
+        exifGps: GPSData ? { latitude: GPSData.latitude, longitude: GPSData.longitude } : null,
+        gpsState: summarizeTagGps(gps.value),
+        isGpsDefault: isGpsDefault.value,
+      },
+      'info',
+    )
     locationDisabled.value = false
-    try {
-      const previewReader = new FileReader()
-      previewReader.onload = (e) => {
-        preview.value = e.target.result
-        const bgImage = document.querySelector('.preview-container')
-        bgImage.style.backgroundImage = `url(${e.target.result})`
-      }
-      previewReader.readAsDataURL(input.files[0])
-      if (input.files[0].size / Math.pow(1024, 2) > 15) {
-        toast.open({
-          message: 'Image exceeds 15mb',
-          type: 'error',
-          duration: 10000,
-          position: 'top',
-        })
-      } else {
-        // const imageFile = input.files[0];
-        image.value = input.files[0]
-
-        // Check if the file type is HEIC
-        // TODO: this needs resolved: https://github.com/alexcorvi/heic2any/issues/53
-        // if (imageFile.type === 'image/heic' || imageFile.name.toLowerCase().endsWith('.heic')) {
-        //   try {
-        //     const pngBlob = await heic2any({ blob: imageFile });
-        //     const pngFile = new File([pngBlob], 'converted.png', { type: 'image/png' });
-        //     image.value = pngFile;
-        //   } catch (conversionError) {
-        //     console.error('Error converting HEIC to PNG:', conversionError);
-        //     toast.open({
-        //       message: 'Error converting HEIC to PNG',
-        //       type: 'error',
-        //       position: 'top',
-        //     });
-        //     return;
-        //   }
-        // } else {
-        //   // For non-HEIC files, proceed with the original image
-        //   image.value = imageFile;
-        // }
-        const results = await readImageMetadata(input.files[0])
-        const createDate = results?.CreateDate ?? results?.DateTimeOriginal ?? Date.now()
-        debug('gps::queue-found::exif-parse', { hasExif: !!results, createDate }, 'info')
-
-        if (createDate < getCurrentBikeTag.value.mysteryTime) {
-          toast.open({
-            message: 'Timestamp Error',
-            type: 'error',
-            duration: 10000,
-            position: 'top',
-          })
-        } else {
-          const GPSData = results
-          let gpsSource = 'none'
-
-          if (hasGpsCoordinates(GPSData?.latitude, GPSData?.longitude)) {
-            gpsSource = 'exif'
-            gps.value = {
-              lat: round(GPSData.latitude),
-              lng: round(GPSData.longitude),
-            }
-            isGpsDefault.value = false
-            showMap.value = true
-            center.value = { ...gps.value }
-          } else if (
-            hasGpsCoordinates(getGame.value?.boundary?.lat, getGame.value?.boundary?.lng)
-          ) {
-            gpsSource = 'game-boundary-default'
-            gps.value = {
-              lat: getGame.value?.boundary.lat,
-              lng: getGame.value?.boundary.lng,
-            }
-            isGpsDefault.value = true
-            center.value = { ...gps.value }
-          } else {
-            gpsSource = 'no-exif-no-boundary'
-            showMap.value = true
-            isGpsDefault.value = false
-          }
-          debug(
-            'gps::queue-found::exif-gps',
-            {
-              gpsSource,
-              exifGps: GPSData
-                ? { latitude: GPSData.latitude, longitude: GPSData.longitude }
-                : null,
-              gpsState: summarizeTagGps(gps.value),
-              isGpsDefault: isGpsDefault.value,
-            },
-            'info',
-          )
-          location.value = ''
-        }
-      }
-    } catch (e) {
-      console.error(e)
+  } catch (error) {
+    toast.open({ message: error.message, type: 'error', duration: 10000, position: 'top' })
+    if (error.code === 'IMAGE_NOT_READABLE') {
+      emit('image-read-error', {
+        tag: {
+          foundImage: selected,
+          foundPlayer: player.value,
+          tagnumber: getCurrentBikeTag.value?.tagnumber,
+        },
+        storeAction: 'addFoundTag',
+        error: error.cause ?? error,
+      })
     }
   }
 }

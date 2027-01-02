@@ -33,6 +33,7 @@ const loadRecovery = (dependencies = {}) =>
     ...dependencies,
   })
 const { uploadWithRecovery, UPLOAD_POLICY } = loadRecovery()
+const { prepareQueueImage } = load('src/common/image-metadata.ts')
 const destination = 'https://demo-biketag.sfo2.digitaloceanspaces.com/queue/photo.jpg'
 const request = () => ({
   method: 'put',
@@ -520,7 +521,16 @@ test('the actual SDK retries only PUT with a fresh URL and preserves both found 
       settings: { 'data::aws': 'true' },
     })
     const originalAdapter = sdk.plainFetcher.defaults.adapter
-    const originalFile = new File(['IMAGE_BYTES'], 'photo.jpeg', { type: 'image/jpeg' })
+    // A device file that can be read at selection but not again at submission/signing time.
+    const selectedFile = new File(['IMAGE_BYTES'], 'photo.jpeg', { type: 'image/jpeg' })
+    let fileReads = 0
+    const read = selectedFile.arrayBuffer.bind(selectedFile)
+    selectedFile.arrayBuffer = async () => {
+      if (++fileReads > 1)
+        throw new DOMException('The requested file could not be read', 'NotReadableError')
+      return read()
+    }
+    const { file: originalFile } = await prepareQueueImage(selectedFile)
     const payload = {
       game: 'demo',
       playerId: 'player-42',
@@ -549,6 +559,8 @@ test('the actual SDK retries only PUT with a fresh URL and preserves both found 
     assert.equal(signs[1].contentType, 'image/jpeg')
     assert.equal(puts[1].data, puts[0].data)
     assert.equal(puts[1].data.byteLength, originalFile.size)
+    assert.equal(Buffer.from(puts[0].data).toString(), 'IMAGE_BYTES')
+    assert.equal(fileReads, 1)
     assert.equal(payload[slot + 'Image'], originalFile)
     assert.equal(sdk.plainFetcher.defaults.adapter, originalAdapter)
     assert.equal(clients.length, 2)
@@ -587,6 +599,7 @@ test('the actual SDK retries only PUT with a fresh URL and preserves both found 
     failAlways = false
     const manualRetry = await queueTagWithUploadRecovery(sdk, payload)
     assert.equal(manualRetry.success, true, manualRetry.error)
+    assert.equal(fileReads, 1)
 
     const unreadable = new File(['unreadable'], 'photo.jpeg', { type: 'image/jpeg' })
     unreadable.arrayBuffer = async () => {
