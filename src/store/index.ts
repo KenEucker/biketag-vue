@@ -1507,11 +1507,16 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
         return client.deleteTag(queuedTag, { source: 'biketag' }).then(async (t) => {
           if (t.success) {
             debug(`${BikeTagDefaults.store}::dequeue-found-tag`, this.playerTag)
-            await client.getQueue(
+            const queue = await client.getQueue(
               { resize: true, reindex: true },
               { source: 'biketag', cached: false },
             )
-            this.SET_QUEUED_TAG()
+            if (!queue.success || !Array.isArray(queue.data))
+              return 'Tag deleted, but queue refresh failed'
+            this.SET_QUEUED_TAGS(queue.data)
+            this.SET_QUEUED_TAG(queue.data.find((tag) => tag.playerId === this.profile.sub))
+            if (this.playerTag?.foundImageUrl || this.playerTag?.mysteryImageUrl)
+              return 'Submission is still in the queue'
             this.RESET_FORM_STEP_TO_FOUND()
 
             return true
@@ -1526,19 +1531,23 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     async dequeueMysteryTag() {
       if (this.profile?.sub && this.playerTag?.playerId === this.profile.sub) {
         if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
-        const queuedFoundTag: any = BikeTagClient.getters.getOnlyFoundTagFromTagData(this.playerTag)
         const queuedMysteryTag: any = BikeTagClient.getters.getOnlyMysteryTagFromTagData(
           this.playerTag,
         )
         return client.deleteTag(queuedMysteryTag, { source: 'biketag' }).then(async (t) => {
           if (t.success) {
             debug(`${BikeTagDefaults.store}::dequeue-mystery-tag`, 'mystery tag dequeued')
-            await client.getQueue(
+            const queue = await client.getQueue(
               { resize: true, reindex: true },
               { source: 'biketag', cached: false },
             )
-            this.SET_QUEUED_TAG(queuedFoundTag)
-            this.RESET_FORM_STEP_TO_MYSTERY()
+            if (!queue.success || !Array.isArray(queue.data))
+              return 'Tag deleted, but queue refresh failed'
+            this.SET_QUEUED_TAGS(queue.data)
+            this.SET_QUEUED_TAG(queue.data.find((tag) => tag.playerId === this.profile.sub))
+            if (this.playerTag?.mysteryImageUrl) return 'Mystery submission is still in the queue'
+            if (this.playerTag?.foundImageUrl) this.RESET_FORM_STEP_TO_MYSTERY()
+            else this.RESET_FORM_STEP_TO_FOUND()
 
             return true
           } else {

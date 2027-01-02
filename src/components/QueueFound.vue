@@ -145,7 +145,7 @@ import { isPointInPolygon } from '@/common/geo'
 import { useQueueImage } from '@/common/queue-image'
 import { useBikeTagStore } from '@/store/index'
 import { useAuth0 } from '@auth0/auth0-vue'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 // components
@@ -338,7 +338,7 @@ const onSubmit = async (e) => {
       player.value = getPlayerName.value
     }
   }
-  document.querySelector('.popover')?.remove()
+  showMap.value = false
   const formAction = foundTagRef.value.getAttribute('action')
   const formData = new FormData(foundTagRef.value)
   const foundTag = {
@@ -516,11 +516,6 @@ onMounted(function () {
     player.value = getPlayerName.value
     uploadInProgress.value = false
   })
-})
-
-// beforeUnmount
-onBeforeUnmount(() => {
-  document.querySelector('.popover')?.remove()
 })
 </script>
 
