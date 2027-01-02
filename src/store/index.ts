@@ -1502,8 +1502,9 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     },
     async dequeueFoundTag() {
       if (this.profile?.sub && this.playerTag?.playerId === this.profile.sub) {
+        if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
         const queuedTag: any = this.playerTag
-        return client.deleteTag(queuedTag).then(async (t) => {
+        return client.deleteTag(queuedTag, { source: 'biketag' }).then(async (t) => {
           if (t.success) {
             debug(`${BikeTagDefaults.store}::dequeue-found-tag`, this.playerTag)
             await client.getQueue(
@@ -1524,11 +1525,12 @@ export const useBikeTagStore = defineStore(BikeTagDefaults.store, {
     },
     async dequeueMysteryTag() {
       if (this.profile?.sub && this.playerTag?.playerId === this.profile.sub) {
+        if (!(await this.fetchCredentials())) return 'Could not establish player credentials'
         const queuedFoundTag: any = BikeTagClient.getters.getOnlyFoundTagFromTagData(this.playerTag)
         const queuedMysteryTag: any = BikeTagClient.getters.getOnlyMysteryTagFromTagData(
           this.playerTag,
         )
-        return client.deleteTag(queuedMysteryTag).then(async (t) => {
+        return client.deleteTag(queuedMysteryTag, { source: 'biketag' }).then(async (t) => {
           if (t.success) {
             debug(`${BikeTagDefaults.store}::dequeue-mystery-tag`, 'mystery tag dequeued')
             await client.getQueue(
