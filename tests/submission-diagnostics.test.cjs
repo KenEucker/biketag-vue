@@ -357,16 +357,18 @@ function playHarness({ result = 'Network Error', ipError, notifyError } = {}) {
   const createSubmissionAttempt = loadDiagnostics().createSubmissionAttempt
   const source = fs.readFileSync('src/views/Play.vue', 'utf8')
   const handler = source.slice(
-    source.indexOf('async function onQueueSubmit('),
+    source.indexOf('function beginQueueAttempt('),
     source.indexOf('// created'),
   )
   const uploadInProgress = { value: false }
+  const preservedImageStep = { value: null }
   const getPlayerTag = { value: {} }
   const deps = {
     createSubmissionAttempt,
     getSubmissionContext,
     observeSubmissionStage,
     uploadInProgress,
+    preservedImageStep,
     getGameName: { value: 'portland' },
     getPlayerTag,
     getCurrentBikeTag: { value: { tagnumber: 42, mysteryPlayer: 'Previous' } },
@@ -410,9 +412,10 @@ function playHarness({ result = 'Network Error', ipError, notifyError } = {}) {
       },
     },
   }
-  const submit = new Function(...Object.keys(deps), handler + '\nreturn onQueueSubmit')(
-    ...Object.values(deps),
-  )
+  const handlers = new Function(
+    ...Object.keys(deps),
+    handler + '\nreturn { onQueueSubmit, onImageReadError }',
+  )(...Object.values(deps))
   const submission = {
     tag: { tagnumber: 42, foundPlayer: 'Rider', foundImage: { size: 99, type: 'image/jpeg' } },
     formAction: 'add-found-tag',
@@ -420,7 +423,14 @@ function playHarness({ result = 'Network Error', ipError, notifyError } = {}) {
     storeAction: 'addFoundTag',
   }
   return {
-    submit: () => submit(submission),
+    submit: () => handlers.onQueueSubmit(submission),
+    imageReadError: (error) =>
+      handlers.onImageReadError({
+        tag: submission.tag,
+        storeAction: submission.storeAction,
+        error,
+      }),
+    preservedImageStep,
     reports,
     notices,
     calls,
@@ -443,6 +453,34 @@ test('Play reports failures with identity and round, without extra dismissal or 
     flow.reports.slice(-2).map((r) => r.event),
     ['error', 'error'],
   )
+})
+
+test('a file selection failure is reported before credentials or signing, then correlated with a retry', async () => {
+  const flow = playHarness()
+  flow.imageReadError(new DOMException('The requested file could not be read', 'NotReadableError'))
+  assert.equal(flow.calls.length, 0)
+  assert.equal(flow.reports.length, 1)
+  assert.equal(flow.reports[0].stage, 'image:read')
+  const events = JSON.parse(flow.reports[0].diagnostics).events
+  assert.equal(events.at(-1).error.name, 'NotReadableError')
+  await flow.submit()
+  assert.equal(flow.reports[1].correlationId, flow.reports[0].correlationId)
+  assert.equal(flow.reports[1].previousAttemptId, flow.reports[0].attemptId)
+})
+
+test('Play preserves the image form while uploading and distinguishes failure after successful signing', async () => {
+  const flow = playHarness()
+  flow.store.addFoundTag = async (_tag, record) => {
+    assert.equal(flow.preservedImageStep.value, 'addFoundImage')
+    assert.equal(flow.uploadInProgress.value, true)
+    record('image:sign-url', { event: 'started' })
+    record('image:sign-url', { event: 'completed', status: 200 })
+    return 'Failed to upload found image: The requested file could not be read'
+  }
+  await flow.submit()
+  assert.equal(flow.reports[0].stage, 'image:prepare-upload')
+  assert.equal(flow.preservedImageStep.value, null)
+  assert.equal(flow.uploadInProgress.value, false)
 })
 
 test('Play catches public-IP and post-upload notification failures and always releases the spinner', async () => {
@@ -536,7 +574,10 @@ test('Netlify deploy-time form declares every field carried by submission diagno
 test('upload credentials use SDK expiry and player checks even on first load', async (t) => {
   const { BikeTagClient } = require('biketag')
   const source = fs.readFileSync('src/store/index.ts', 'utf8')
-  const action = source.slice(source.indexOf('async fetchCredentials('), source.indexOf('async FetchAllData('))
+  const action = source.slice(
+    source.indexOf('async fetchCredentials('),
+    source.indexOf('async FetchAllData('),
+  )
   const actions = compile(
     `module.exports = (client, setTokenInCookie) => ({ ${action} })`,
     filename,
@@ -545,7 +586,13 @@ test('upload credentials use SDK expiry and player checks even on first load', a
   const token = (p_id, exp = now + 600) =>
     `e30.${Buffer.from(JSON.stringify({ p_id, exp })).toString('base64url')}.sig`
   const valid = token('rider')
-  for (const cached of [valid, undefined, token('other'), token('rider', now - 1), token(undefined)]) {
+  for (const cached of [
+    valid,
+    undefined,
+    token('other'),
+    token('rider', now - 1),
+    token(undefined),
+  ]) {
     const client = new BikeTagClient({ game: 'demo', clientKey: 'key', clientToken: cached })
     const renew = t.mock.method(client, 'plainRequest', async ({ data }) => {
       assert.equal(data.p_id, 'rider')
@@ -556,7 +603,9 @@ test('upload credentials use SDK expiry and player checks even on first load', a
     assert.equal(await fetchCredentials.call(store), true)
     assert.equal(renew.mock.callCount(), cached === valid ? 0 : 1)
     assert.equal(client.config().biketag.clientToken, valid)
-    renew.mock.mockImplementation(async () => { throw new Error('offline') })
+    renew.mock.mockImplementation(async () => {
+      throw new Error('offline')
+    })
     assert.equal(await fetchCredentials.call(store, true), true)
     assert.equal(renew.mock.callCount(), cached === valid ? 1 : 2)
   }

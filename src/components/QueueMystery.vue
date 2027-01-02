@@ -25,7 +25,10 @@
         <h3 class="queue-title">{{ $t('components.queue.queue_mystery_title') }}</h3>
       </bike-tag-button>
     </div>
-    <div class="preview-container">
+    <div
+      class="preview-container"
+      :style="preview ? { backgroundImage: `url(${preview})` } : undefined"
+    >
       <template v-if="preview">
         <img class="img-bck" src="@/assets/images/transparent_img.png" alt="background" />
       </template>
@@ -64,7 +67,6 @@
           type="file"
           class="d-none"
           accept="image/*"
-          required
           @change="setImage"
         />
         <p v-if="screeningCountdownMessage" class="queue-text queue-text--countdown">
@@ -96,7 +98,7 @@
         <bike-tag-button
           variant="medium"
           type="submit"
-          :disabled="mysteryUploadBlocked"
+          :disabled="mysteryUploadBlocked || readingImage || !image"
           :text="`${$t('pages.round.submit_new_tag')} ${$t('pages.round.queue_postfix')}`"
         />
       </form>
@@ -105,13 +107,16 @@
 </template>
 
 <script setup name="QueueMysteryTag">
-import { formatMysteryUploadCountdownMessage, getMysteryUploadRemainingSeconds, ordinalSuffixOf } from '@/common'
+import {
+  formatMysteryUploadCountdownMessage,
+  getMysteryUploadRemainingSeconds,
+  ordinalSuffixOf,
+} from '@/common'
 import { useBikeTagStore } from '@/store/index'
-import { readImageMetadata } from '@/common/image-metadata'
+import { useQueueImage } from '@/common/queue-image'
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-// import heic2any from 'heic2any';
 
 // components
 import BikeTagButton from '@/components/BikeTagButton.vue'
@@ -128,11 +133,10 @@ const props = defineProps({
 })
 
 // data
-const emit = defineEmits(['submit'])
-const preview = ref(null)
+const emit = defineEmits(['submit', 'image-read-error'])
+const { image, preview, readingImage, selectImage } = useQueueImage()
 const mysteryImageUrl = ref(null)
 const confirmNoHint = ref(false)
-const image = ref(props.tag?.mysteryImage)
 const showModal = ref(false)
 const noLongerNew = ref(false)
 const hint = ref(props.tag?.hint ?? '')
@@ -174,6 +178,7 @@ const numberInQueue = computed(() => {
 // methods
 function onSubmit(e) {
   e.preventDefault()
+  if (readingImage.value) return
   if (mysteryUploadBlocked.value) {
     toast.open({
       message: screeningCountdownMessage.value,
@@ -221,78 +226,26 @@ function onSubmit(e) {
   })
 }
 const setImage = async (event) => {
-  // store.fetchCredentials()
-
   const input = event.target
-  if (input.files) {
-    try {
-      const previewReader = new FileReader()
-      previewReader.onload = (e) => {
-        preview.value = e.target.result
-        const bgImage = document.querySelector('.preview-container')
-        bgImage.style.backgroundImage = `url(${e.target.result})`
-      }
-      previewReader.readAsDataURL(input.files[0])
-      if (input.files[0].size / Math.pow(1024, 2) > 15) {
-        toast.open({
-          message: 'Image exceeds 15mb',
-          type: 'error',
-          duration: 10000,
-          position: 'top',
-        })
-      } else {
-        // const imageFile = input.files[0];
-        image.value = input.files[0]
-
-        // // Check if the file type is HEIC
-        // if (imageFile.type === 'image/heic' || imageFile.name.toLowerCase().endsWith('.heic')) {
-        //   try {
-        //     const pngBlob = await heic2any({ blob: imageFile });
-        //     const pngFile = new File([pngBlob], 'converted.png', { type: 'image/png' });
-        //     image.value = pngFile;
-        //   } catch (conversionError) {
-        //     console.error('Error converting HEIC to PNG:', conversionError);
-        //     toast.open({
-        //       message: 'Error converting HEIC to PNG',
-        //       type: 'error',
-        //       position: 'top',
-        //     });
-        //     return;
-        //   }
-        // } else {
-        //   // For non-HEIC files, proceed with the original image
-        //   image.value = imageFile;
-        // }
-        const results = await readImageMetadata(input.files[0])
-        const createDate = results?.CreateDate ?? results?.DateTimeOriginal ?? Date.now()
-
-        if (createDate < getCurrentBikeTag.value.mysteryTime) {
-          toast.open({
-            message: 'Timestamp Error',
-            type: 'error',
-            duration: 10000,
-            position: 'top',
-          })
-        } else {
-          // const GPSData = await exifr.gps(await input.files[0].arrayBuffer())
-          // if (GPSData) {
-          //   if (GPSData.latitude != null && GPSData.longitude != null) {
-          //     gps.value = {
-          //       lat: Math.round(GPSData.latitude),
-          //       lng: Math.round(GPSData.longitude),
-          //     }
-          //     isGpsDefault.value = false
-          //   }
-          // } else {
-          //   gps.value = getGame.value?.boundary
-          //   isGpsDefault.value = true
-          // }
-          // center.value = { ...gps.value }
-          // location.value = ''
-        }
-      }
-    } catch (e) {
-      console.error(e)
+  const selected = input.files?.[0]
+  if (!selected) return
+  try {
+    await selectImage(input, (results) => {
+      const createDate = results?.CreateDate ?? results?.DateTimeOriginal ?? Date.now()
+      if (createDate < getCurrentBikeTag.value.mysteryTime) throw new Error('Timestamp Error')
+    })
+  } catch (error) {
+    toast.open({ message: error.message, type: 'error', duration: 10000, position: 'top' })
+    if (error.code === 'IMAGE_NOT_READABLE') {
+      emit('image-read-error', {
+        tag: {
+          mysteryImage: selected,
+          mysteryPlayer: player.value,
+          tagnumber: getCurrentBikeTag.value?.tagnumber + 1,
+        },
+        storeAction: 'addMysteryTag',
+        error: error.cause ?? error,
+      })
     }
   }
 }
