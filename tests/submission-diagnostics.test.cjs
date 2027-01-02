@@ -610,3 +610,58 @@ test('upload credentials use SDK expiry and player checks even on first load', a
     assert.equal(renew.mock.callCount(), cached === valid ? 1 : 2)
   }
 })
+
+test('both dequeue actions use the authenticated BikeTag adapter even with AWS credentials', async (t) => {
+  const { BikeTagClient } = require('biketag')
+  const source = fs.readFileSync('src/store/index.ts', 'utf8')
+  const actions = compile(
+    `module.exports = (client, BikeTagClient, debug, BikeTagDefaults) => ({
+      ${source.slice(source.indexOf('async dequeueFoundTag('), source.indexOf('async addFoundTag('))}
+    })`,
+    filename,
+  )
+  const clientToken = `e30.${Buffer.from(
+    JSON.stringify({
+      p_id: 'rider',
+      exp: Math.floor(Date.now() / 1000) + 600,
+    }),
+  ).toString('base64url')}.sig`
+  const client = new BikeTagClient({
+    game: 'portland',
+    clientToken,
+    aws: { region: 'sfo2', accessKeyId: 'test', secretAccessKey: 'test' },
+  })
+  client.setGameContext({ name: 'portland', awsRegion: 'sfo2', settings: { 'data::aws': 'true' } })
+  const send = t.mock.method(client.awsClient, 'send', async () => {
+    throw Error('Unexpected AWS deletion')
+  })
+  const requests = []
+  client.fetcher.defaults.adapter = async (config) => {
+    requests.push(config)
+    return { status: 200, data: [true], headers: {}, config }
+  }
+  t.mock.method(client, 'getQueue', async () => ({ success: true }))
+  const dequeue = actions(client, BikeTagClient, () => {}, { store: 'test' })
+  const state = {
+    profile: { sub: 'rider' },
+    playerTag: { playerId: 'rider', tagnumber: 42, foundPlayer: 'Rider', mysteryPlayer: 'Rider' },
+    async fetchCredentials() {
+      return true
+    },
+    SET_QUEUED_TAG() {},
+    RESET_FORM_STEP_TO_FOUND() {},
+    RESET_FORM_STEP_TO_MYSTERY() {},
+  }
+  for (const action of Object.values(dequeue)) assert.equal(await action.call(state), true)
+  assert.equal(send.mock.callCount(), 0)
+  assert.equal(requests.length, 2)
+  for (const request of requests) {
+    assert.match(request.url, /\/delete$/)
+    assert.equal(request.method, 'post')
+    assert.equal(request.headers.get('authorization'), `JWT ${clientToken}`)
+  }
+  state.fetchCredentials = async () => false
+  for (const action of Object.values(dequeue))
+    assert.equal(await action.call(state), 'Could not establish player credentials')
+  assert.equal(requests.length, 2)
+})
