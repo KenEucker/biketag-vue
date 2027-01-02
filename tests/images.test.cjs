@@ -38,7 +38,9 @@ function loadTs(relativePath, overrides = {}, cache = new Map()) {
   return loaded.exports
 }
 
-const { readImageMetadata } = loadTs('src/common/image-metadata.ts')
+const { readImageMetadata, prepareQueueImage } = loadTs('src/common/image-metadata.ts')
+const { useQueueImage } = loadTs('src/common/queue-image.ts')
+const { effectScope } = require('vue')
 
 // Two visibly different frames, with timing and looping to check during conversion.
 const animatedGif = () =>
@@ -71,7 +73,23 @@ test('JPEG capture dates are still read', async () => {
       },
     })
     .toBuffer()
-  const metadata = await readImageMetadata(new Blob([jpeg], { type: 'image/jpeg' }))
+  const original = new File([jpeg], '3660.jpg', { type: 'image/jpeg', lastModified: 1798870708474 })
+  const read = original.arrayBuffer.bind(original)
+  let reads = 0
+  original.arrayBuffer = async () => {
+    if (++reads > 1)
+      throw new DOMException('The requested file could not be read', 'NotReadableError')
+    return read()
+  }
+  const { file, metadata } = await prepareQueueImage(original)
+  assert.notEqual(file, original)
+  assert.equal(file.name, original.name)
+  assert.equal(file.type, original.type)
+  assert.equal(file.lastModified, original.lastModified)
+  assert.equal(file.size, original.size)
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), jpeg)
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), jpeg)
+  assert.equal(reads, 1)
   assert.ok(metadata.DateTimeOriginal instanceof Date)
   assert.equal(metadata.DateTimeOriginal.getFullYear(), 2026)
   assert.equal(metadata.latitude, 45 + 31 / 60)
@@ -88,6 +106,93 @@ test('image read failures are reported instead of treated as missing metadata', 
     }),
     error,
   )
+})
+
+test('queue selection keeps original GIF bytes without EXIF', async () => {
+  const gif = await animatedGif()
+  const { file, metadata } = await prepareQueueImage(
+    new File([gif], 'animated.gif', { type: 'image/gif' }),
+  )
+  assert.equal(metadata, undefined)
+  assert.equal(file.type, 'image/gif')
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), gif)
+})
+
+test('an unreadable, empty or oversized selection is rejected before upload', async () => {
+  const error = new DOMException('The requested file could not be read', 'NotReadableError')
+  const original = new File(['image'], 'photo.jpg', { type: 'image/jpeg' })
+  original.arrayBuffer = async () => {
+    throw error
+  }
+  await assert.rejects(prepareQueueImage(original), { code: 'IMAGE_NOT_READABLE', cause: error })
+  await assert.rejects(prepareQueueImage(new File([], 'empty.jpg')), /empty/)
+  await assert.rejects(
+    prepareQueueImage({
+      size: 15 * 1024 * 1024 + 1,
+      arrayBuffer: () => assert.fail('must not read'),
+    }),
+    /exceeds/,
+  )
+})
+
+test('queue selection clears stale previews, waits for bytes, and discards out-of-order reads', async () => {
+  const scope = effectScope()
+  const selection = scope.run(useQueueImage)
+  try {
+    const first = new File(['first'], 'first.jpg', { type: 'image/jpeg' })
+    let readFirst
+    first.arrayBuffer = () =>
+      new Promise((resolve) => {
+        readFirst = resolve
+      })
+    const input = { files: [first], value: 'first.jpg' }
+    const pending = selection.selectImage(input, () => assert.fail('outdated selection'))
+    assert.equal(selection.readingImage.value, true)
+    assert.equal(selection.image.value, undefined)
+    const second = new File(['second'], 'second.jpg', { type: 'image/jpeg' })
+    input.files = [second]
+    input.value = 'second.jpg'
+    await selection.selectImage(input, () => {})
+    assert.equal(input.value, '')
+    assert.equal(selection.image.value.name, second.name)
+    const preview = selection.preview.value
+    assert.equal(await (await fetch(preview)).text(), 'second')
+    readFirst(new TextEncoder().encode('first').buffer)
+    assert.equal(await pending, undefined)
+    assert.equal(selection.preview.value, preview)
+    assert.equal(selection.readingImage.value, false)
+
+    const bad = new File(['bad'], 'bad.jpg', { type: 'image/jpeg' })
+    bad.arrayBuffer = async () => {
+      throw new DOMException('read failure', 'NotReadableError')
+    }
+    input.files = [bad]
+    await assert.rejects(
+      selection.selectImage(input, () => {}),
+      { code: 'IMAGE_NOT_READABLE' },
+    )
+    assert.equal(selection.image.value, undefined)
+    assert.equal(selection.preview.value, '')
+    assert.equal(input.value, '')
+    await assert.rejects(fetch(preview))
+    assert.equal(selection.readingImage.value, false)
+
+    input.files = [second]
+    await assert.rejects(
+      selection.selectImage(input, () => {
+        throw new Error('Timestamp Error')
+      }),
+      /Timestamp Error/,
+    )
+    assert.equal(selection.image.value, undefined)
+    assert.equal(selection.preview.value, '')
+    await selection.selectImage(input, () => {})
+    const finalPreview = selection.preview.value
+    scope.stop()
+    await assert.rejects(fetch(finalPreview))
+  } finally {
+    scope.stop()
+  }
 })
 
 test('browser uploads send the original GIF bytes and MIME type to the signed URL', async (t) => {
